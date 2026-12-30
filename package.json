@@ -1,0 +1,17 @@
+{
+  "name": "dsh-person",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@11.28.5",
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1"
+  },
+  "scripts": {
+    "smoke:host": "node scripts/smoke-host.mjs",
+    "sidecar:node": "node scripts/fetch-node-sidecar.mjs",
+    "test:contract": "node scripts/contract.mjs"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.4.0-rc.1"
+  }
+}
