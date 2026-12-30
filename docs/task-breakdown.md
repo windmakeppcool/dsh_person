@@ -32,9 +32,9 @@
 | G3 | 通过（按三条验收路径） | 左选中→中切换、右栏流式对话、原生会话可用均通过；`smoke:host` PASS。三栏同时并存不成立（上游约束） |
 | P4-1 | 完成 | `scripts/fetch-node-sidecar.mjs`：按 engines 锁定 v24.22.3，下载 + SHA256 校验 + 解出 `apps/desktop/binaries/dsh-node-x86_64-pc-windows-msvc.exe`（`--dry-run`/`--force`/缓存）；产物不入库 |
 | P4-2 | 完成（Windows unpacked） | `stage-runtime.mjs` + `packages/runtime` 产出 `apps/desktop/runtime`（745.5 MB）；`electron-builder --dir` 生成 `win-unpacked`（1102.2 MB，app.asar 0.03 MB）；**打包后的 `dsh-person.exe` 实测**：从 `resources/runtime` 解析 node/dsh；全新 `DSH_HOME` 下模板初始化（首次约 30–39s）→ bundles 直接复制 → Host 就绪 → 主窗口加载 loopback Web UI；整树 taskkill 后无残留 Host。裁剪未使用依赖待做 |
-| P4-3 | 部分完成（Electron） | 图标已生成（`apps/desktop/build`）；`electron-builder.yml` 配好 NSIS；`--dir` 已通过；**NSIS 安装包构建/安装实测未完成**（本机构建输出目录 EBUSY 锁占用） |
+| P4-3 | 构建完成，安装未实测 | 图标已生成（`apps/desktop/build`）；`electron-builder.yml` 配好 NSIS；`--dir` 与 NSIS 安装包均构建成功（`dist-electron-nsis/dsh-person Setup 0.1.0.exe` 303.9 MB，未签名；本机默认输出目录被系统锁占用，用临时同内容配置改输出目录）；**未执行安装与安装后启动实测** |
 | P4-4 | 发布路径实测通过（非严格断网） | 打包产物 + 全新 `DSH_HOME` 实测成功；发布路径不调用 pnpm/网络；严格断网条件与安装版未实测 |
-| P4-5 | 部分完成 | 实测：staging runtime 745.5 MB、win-unpacked 1102.2 MB、app.asar 0.03 MB、Electron 45 exe 约 238 MB、dsh deploy 树约 656 MB、Node zip 36.0 MB、node.exe 89.6 MB；NSIS 安装包体积待构建后实测 |
+| P4-5 | 完成（本机未签名构建） | 实测：NSIS 安装包 303.9 MB、win-unpacked 1102.2 MB、app.asar 0.03 MB、staging runtime 745.5 MB、dsh deploy 树约 656 MB、Electron 45 exe 约 238 MB、Node zip 36.0 MB、node.exe 89.6 MB；安装后磁盘占用未量测 |
 | P5-1 | 完成 | `docs/upstream-compat.md`：基线、契约事实、升级检查清单、变更记录模板 |
 | P5-2 | 完成 | `scripts/contract.mjs` + `scripts/contract-ui.mjs` + 根 `test:contract`；实跑 9 PASS / 0 FAIL / 0 SKIP（真实 `DSH_HOME`，含右栏流式对话）；无凭据时 `CONTRACT_SKIP_CHAT=1` 显式 SKIP |
 | P5-3 | 部分完成（本地） | `.github/workflows/upgrade.yml`（每周 + 手动触发；失败阻断 PR）；`scripts/upgrade.mjs` 本地查询/`--apply` 在隔离副本验证；真实 GitHub 触发与 PR 创建未执行（无凭据） |

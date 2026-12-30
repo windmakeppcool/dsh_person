@@ -360,7 +360,7 @@ READY port=6034 ms=5106
 | 发布 runtime staging（`apps/desktop/runtime`） | **745.5 MB（未压缩）** | `stage:runtime` 产出：Node 24.22.3（89.6 MB）+ dsh deploy 依赖树（约 656 MB）+ bundles；含大量未裁剪上游包 |
 | Electron 45.0.0 的 `electron.exe` | 249,797,632 字节（约 238 MB） | 本机缓存的 Electron 45.0.0 发行文件；未压缩 |
 | `electron-builder --dir` 解包目录 `win-unpacked` | **1102.2 MB（未压缩）** | 含 Electron 运行时 + `resources/runtime`（745.5 MB）+ `app.asar` 0.03 MB；本机实测（NSIS 压缩后另测） |
-| 安装包（NSIS） | 未构建/未实测 | P4-3 待完成，不虚构数字 |
+| NSIS 安装包 `dsh-person Setup 0.1.0.exe` | **303.9 MB**（未签名） | 本机用 `electron-builder` 构建成功（输出到 `dist-electron-nsis/`，因默认输出目录被系统锁定）；**未执行安装/安装后启动实测**；同目录 nsis.7z 303.4 MB |
 
 > 结论：Electron 方案体积显著大于 Tauri 估算（这是用户为开发便利接受的权衡）；`pnpm deploy` 产物未裁剪，约 656 MB；安装包体积需在后续裁剪/压缩后实测并回填，不以估算替代。
 
@@ -466,9 +466,9 @@ READY port=6034 ms=5106
 | 项 | 状态 | 计划 |
 | --- | --- | --- |
 | P4-2 运行时集成（Electron） | **完成（Windows unpacked 已验证）**：`scripts/fetch-node-sidecar.mjs` 产出 Node 24.22.3；`scripts/stage-runtime.mjs` 产出 `apps/desktop/runtime`（745.5 MB）；`electron-builder.yml` `extraResources: runtime`；`electron-builder --dir` 成功生成 `win-unpacked`（1102.2 MB）；**打包后的 `dsh-person.exe` 实测**：app.isPackaged=true，从 `resources/runtime` 解析 node/dsh，全新 `DSH_HOME` 下模板初始化（首次约 30–39s）→ bundles 直接复制 → Host 就绪 → 主窗口标题 “DeepSeek Harness”（loopback URL 加载）；整树 taskkill 后无残留 Host | 可裁剪未使用依赖（dsh 树约 656 MB）；跨平台未验证 |
-| P4-3 安装器/图标 | 部分：Electron 图标已生成（`apps/desktop/build/*`）；`electron-builder.yml` 配好 NSIS；`--dir` 打包已验证；**NSIS 安装包构建/安装实测未完成**（本机构建输出目录被系统锁占用，EBUSY；见 §13 备注）；安装包体积未测 | 在干净环境执行 `pnpm --filter @dsh-person/desktop build` 并安装实测；可能需要管理员/关闭占用进程 |
+| P4-3 安装器/图标 | **构建完成，安装未实测**：Electron 图标已生成（`apps/desktop/build/*`）；`electron-builder.yml` 配好 NSIS（可选择安装目录、桌面快捷方式、非 perMachine）；`--dir` 与 NSIS 安装包均构建成功（本机默认 `dist-electron` 被系统锁占用，NSIS 用临时同内容配置输出到 `dist-electron-nsis`，产物 `dsh-person Setup 0.1.0.exe` 303.9 MB，未签名）；**未执行安装与安装后启动实测** | 在干净环境执行 `pnpm --filter @dsh-person/desktop build`（输出默认 `dist-electron`）并安装实测；安装版首次启动冒烟 |
 | P4-4 离线首启 | **打包产物 + 全新 `DSH_HOME` 实测通过**（发布路径不调用 pnpm/网络；本机联网但路径无网络调用）；严格断网环境（禁网卡）与安装版未实测 | 断网条件下再验证一次安装版 |
-| P4-5 体积实测 | 部分：见 §8 本机实测（staging runtime 745.5 MB、win-unpacked 1102.2 MB、app.asar 0.03 MB、Electron 45 exe 约 238 MB、Node zip 36.0 MB、Node exe 89.6 MB、dsh deploy 树约 656 MB）；**NSIS 安装包体积未测** | 安装包构建成功后实测并回填 |
+| P4-5 体积实测 | **已完成（本机未签名构建）**：NSIS 安装包 303.9 MB；解包运行目录 win-unpacked 1102.2 MB；staging runtime 745.5 MB（dsh deploy 树约 656 MB + Node exe 89.6 MB + bundles）；app.asar 0.03 MB；Electron 45 exe 约 238 MB；Node 官方 zip 36.0 MB。安装后实际磁盘占用未量测（未安装） | 安装后量测磁盘占用；裁剪 dsh 依赖树与无用平台二进制以减小体积 |
 | P3-2 数据走 Remote | 未满足：待办/笔记为 localStorage，定时任务占位；未发现 G0 清单内的 todo/notes Remote 命名空间 | 后续在自有 bundle 增加 Host 侧 Remote，或接入上游已有命名空间（如 `schedule`）后再改；不猜 API |
 | P5-2 契约测试 | **已完成（本地全绿）**：`scripts/contract.mjs` + `scripts/contract-ui.mjs`；`pnpm run test:contract` 实跑 **9 PASS / 0 FAIL / 0 SKIP**（真实 `DSH_HOME` 下右栏真实流式对话）；`CONTRACT_SKIP_CHAT=1` 时 right-chat-stream 显式 SKIP（6 PASS/2 SKIP 于隔离空白会话的 UI 子集） | CI/无凭据环境可用 `CONTRACT_SKIP_CHAT=1` 或接入 mock provider |
 | P5-3 升级 CI / P5-4 破坏演练 | **本地部分完成**：`.github/workflows/upgrade.yml` 已写（周检 + 手动触发 + 失败阻断 PR）；`node scripts/contract.mjs --drill` 两类模拟破坏均被阻断（见 `docs/upstream-compat.md` §6）；`node scripts/upgrade.mjs` 可查询 npm 新版（当前 latest=0.4.0-rc.2 > pin=0.4.0-rc.1，未自动应用）；`--apply` 仅在隔离副本验证 | **未执行**真实 GitHub Actions 触发与真实 PR 创建（本环境无推送/PR 凭据）；需有权限环境手动触发一次核对；CI 中右栏对话项因无模型凭据设置 `CONTRACT_SKIP_CHAT=1` |

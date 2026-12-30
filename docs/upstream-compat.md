@@ -59,7 +59,7 @@
 - 环境：Windows（Node v26.15.1 系统、`pnpm@11.28.5`、`@deepseek-ai/dsh@0.4.0-rc.1`、Electron 45.0.0）。历史：迁移前用 Rust 1.101.0 + Tauri 2.13.1 完成阶段 1–3；2026-12-30 起桌面壳改为 Electron，Rust/Tauri 代码与依赖已移除（cargo/rustup 配置不影响本仓库）。
 - 说明：本仓库文档 §13 探针环境为 Node v24.22.3；开发期系统 Node 26.15.1 在 `engines.node` 范围内；发布期使用 Node 24.22.3 sidecar/runtime。
 - 冒烟：`pnpm run smoke:host` 在临时 DSH_HOME 与真实 DSH_HOME 均 PASS（端口每次不同，token 已打码）。
-- 应用（Electron 45.0.0）：开发态实测加载页→Host 就绪→主窗口加载 loopback Web UI（受限宿主需 `--no-sandbox` 与工作区内可写的 `DSH_PERSON_USER_DATA`/`TEMP`）；staging runtime（`apps/desktop/runtime`，745.5 MB，Node 24.22.3 + dsh 0.4.0-rc.1 + bundles）+ 全新 `DSH_HOME` 实测：模板初始化→bundles 直接复制（不调用 pnpm/网络）→Host 就绪→主窗口加载。**打包产物实测**：`electron-builder --dir` 生成 `win-unpacked`（1102.2 MB），`dsh-person.exe`（app.isPackaged=true）从 `resources/runtime` 解析运行时，全新 `DSH_HOME` 下首次启动约 30–39s 完成模板初始化并打开主窗口（页面标题 “DeepSeek Harness”）；整树 taskkill 后无残留 Host。NSIS 安装包未构建成功（本机输出目录 EBUSY），体积未测。Electron 正常退出/整树终止会清理 Host；只强杀 main 不带 `/T` 可能遗留 Host（已知限制，见技术方案 §5.2）。
+- 应用（Electron 45.0.0）：开发态实测加载页→Host 就绪→主窗口加载 loopback Web UI（受限宿主需 `--no-sandbox` 与工作区内可写的 `DSH_PERSON_USER_DATA`/`TEMP`）；staging runtime（`apps/desktop/runtime`，745.5 MB，Node 24.22.3 + dsh 0.4.0-rc.1 + bundles）+ 全新 `DSH_HOME` 实测：模板初始化→bundles 直接复制（不调用 pnpm/网络）→Host 就绪→主窗口加载。**打包产物实测**：`electron-builder --dir` 生成 `win-unpacked`（1102.2 MB），`dsh-person.exe`（app.isPackaged=true）从 `resources/runtime` 解析运行时，全新 `DSH_HOME` 下首次启动约 30–39s 完成模板初始化并打开主窗口（页面标题 “DeepSeek Harness”）；整树 taskkill 后无残留 Host。NSIS 目标构建成功：`dsh-person Setup 0.1.0.exe` 303.9 MB（未签名；本机默认 `dist-electron` 输出目录被系统锁占用，改用同内容临时配置输出到 `dist-electron-nsis`），**未执行安装与安装后启动实测**。Electron 正常退出/整树终止会清理 Host；只强杀 main 不带 `/T` 可能遗留 Host（已知限制，见技术方案 §5.2）。
 
 ## 5. 破坏性变更演练（P5-4）
 
