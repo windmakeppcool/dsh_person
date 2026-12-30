@@ -1,0 +1,9 @@
+{
+  "name": "@dsh-person/runtime",
+  "version": "0.1.0",
+  "private": true,
+  "description": "发布用 dsh 运行时打包锚点（仅用于 stage-runtime / pnpm deploy，不参与 UI 构建）",
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.4.0-rc.1"
+  }
+}

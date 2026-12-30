@@ -1,0 +1,28 @@
+appId: com.dsh-person.workbench
+productName: dsh-person
+copyright: Copyright © 2026 dsh-person
+directories:
+  output: dist-electron
+  buildResources: build
+files:
+  - "src/**/*"
+  - "package.json"
+  - "!**/node_modules/**"
+npmRebuild: false
+buildDependenciesFromSource: false
+extraResources:
+  - from: runtime
+    to: runtime
+asar: true
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  shortcutName: 个人工作台

@@ -8,6 +8,7 @@
   },
   "scripts": {
     "build:packages": "node scripts/build-packages.mjs",
+    "stage:runtime": "node scripts/stage-runtime.mjs",
     "smoke:host": "node scripts/smoke-host.mjs",
     "sidecar:node": "node scripts/fetch-node-sidecar.mjs",
     "test:contract": "node scripts/contract.mjs",

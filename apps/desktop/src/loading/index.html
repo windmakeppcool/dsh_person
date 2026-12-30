@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;" />
     <title>个人工作台</title>
     <style>
       :root {
@@ -185,11 +186,11 @@
         var autoStarted = false;
 
         function invoke(cmd) {
-          var core = window.__TAURI__ && window.__TAURI__.core;
-          if (!core || typeof core.invoke !== 'function') {
-            return Promise.reject(new Error('Tauri IPC 不可用'));
+          var api = window.workbenchDesktop;
+          if (!api || typeof api[cmd] !== 'function') {
+            return Promise.reject(new Error('Electron 启动通道不可用（preload 未加载）'));
           }
-          return core.invoke(cmd);
+          return api[cmd]();
         }
 
         function clearTimers() {
@@ -214,9 +215,12 @@
               detailEl.textContent = '仍在等待 Host 输出就绪信号（最长 60 秒）。如持续失败，请查看日志。';
             }
           }, 30000));
-          invoke('host_start').then(function () {
+          invoke('start').then(function (result) {
             clearTimers();
-            // 成功时 Rust 已创建主窗口并关闭 splash；此处无需跳转。
+            if (result && result.ok === false) {
+              throw new Error(result.error || 'Host 启动失败');
+            }
+            // 成功时主进程已创建主窗口并关闭加载页；此处无需跳转。
           }).catch(function (error) {
             clearTimers();
             loading.classList.add('hidden');
@@ -236,7 +240,7 @@
         function autoStart() {
           if (autoStarted) return;
           autoStarted = true;
-          // 等 Tauri 注入 __TAURI__ 后再启动。
+          // 等 preload 注入 window.workbenchDesktop 后再启动。
           setTimeout(start, 30);
         }
         if (document.readyState === 'loading') {

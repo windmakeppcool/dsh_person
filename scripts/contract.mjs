@@ -231,17 +231,18 @@ await runCheck('args-grammar', async () => {
     helpText = result.stdout ?? ''
   }
   validateHelpGrammar(helpText)
-  // 同时锁定前端/Host 固定启动参数未被加宽：读 src/host.rs 的 HOST_ARGS 块。
-  const hostSource = readFileSync(path.join(root, 'apps', 'desktop', 'src-tauri', 'src', 'host.rs'), 'utf8')
-  const block = /pub const HOST_ARGS: \[&str; \d+\] = \[([\s\S]*?)\];/.exec(hostSource)
-  if (block === null) throw new Error('host.rs 未找到 HOST_ARGS')
+  // 同时锁定 Electron 壳的 Host 固定启动参数未被加宽：读 dsh-host.mjs 的 spawn argv。
+  const hostSource = readFileSync(path.join(root, 'apps', 'desktop', 'src', 'dsh-host.mjs'), 'utf8')
+  const block = /spawn\(runtime\.node, \[([\s\S]*?)\], \{/.exec(hostSource)
+  if (block === null) throw new Error('dsh-host.mjs 未找到 Host spawn argv')
+  if (!/const PROFILE_NAME = 'workbench'/.test(hostSource)) throw new Error('dsh-host.mjs 的 PROFILE_NAME 不是 workbench')
   for (const forbidden of ['--public-url', '--trusted-host', '0.0.0.0']) {
     if (block[1].includes(forbidden)) throw new Error(`HOST_ARGS 含禁止参数：${forbidden}`)
   }
-  for (const requiredArg of ['--profile', 'workbench', '--no-open', '--host', '127.0.0.1', '--port', '0']) {
-    if (!block[1].includes(`"${requiredArg}"`)) throw new Error(`HOST_ARGS 缺少：${requiredArg}`)
+  for (const requiredArg of ["'--profile'", 'PROFILE_NAME', "'--no-open'", "'--host'", "'127.0.0.1'", "'--port'", "'0'"]) {
+    if (!block[1].includes(requiredArg)) throw new Error(`Host spawn argv 缺少：${requiredArg}`)
   }
-  return '--no-open/--host/--port/--trusted-host/--public-url 文法存在；HOST_ARGS 固定'
+  return '--no-open/--host/--port/--trusted-host/--public-url 文法存在；Electron Host spawn argv 固定'
 })
 
 await runCheck('patch-targets', async () => {

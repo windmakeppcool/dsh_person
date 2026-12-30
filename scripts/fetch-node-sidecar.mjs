@@ -2,7 +2,7 @@
 // Node sidecar 准备脚本（P4-1）。
 // 按根 package.json 的 engines.node 选取确切 Node 版本，从 https://nodejs.org/dist/ 下载当前平台的
 // 官方构建到 .cache/node-sidecar/，用官方 SHASUMS256.txt 校验 SHA256，只解出 node 可执行文件并
-// 原子替换到 apps/desktop/src-tauri/binaries/dsh-node-<rust-host-triple>[.exe]（目录已 gitignore）。
+// 原子替换到 apps/desktop/binaries/dsh-node-<rust-host-triple>[.exe]（目录已 gitignore）。
 // 只用 Node 内置模块 + 系统 tar / PowerShell；不修改任何配置，不输出敏感信息。
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -305,7 +305,7 @@ const HELP_TEXT = `用法: node scripts/fetch-node-sidecar.mjs [选项]
   2. 从 ${DIST_BASE}/ 下载当前平台的官方构建与 SHASUMS256.txt
   3. 压缩包缓存到 .cache/node-sidecar/，并按官方 SHA256 校验
   4. 只解出 node 可执行文件，原子替换到
-     apps/desktop/src-tauri/binaries/dsh-node-<rust-host-triple>[.exe]
+apps/desktop/binaries/dsh-node-<rust-host-triple>[.exe]
 
 选项:
   --node-version <ver>  指定确切 Node 版本（如 v24.22.3 或 24.22.3），必须满足 engines.node 且存在于官方 dist
@@ -570,7 +570,7 @@ async function main() {
   const archiveUrl = `${DIST_BASE}/${version}/${artifactName}`
   const shasumsUrl = `${DIST_BASE}/${version}/SHASUMS256.txt`
   const targetName = `dsh-node-${tripleInfo.triple}${spec.platform === 'win32' ? '.exe' : ''}`
-  const targetPath = path.join(ROOT, 'apps', 'desktop', 'src-tauri', 'binaries', targetName)
+const targetPath = path.join(ROOT, 'apps', 'desktop', 'binaries', targetName)
 
   log(`engines.node: ${rangeText}`)
   log(`目标 Node 版本: ${version}（${versionNote}）`)

@@ -1,15 +1,41 @@
-# 个人工作台（dsh × Tauri）技术方案
+# 个人工作台（dsh × Electron）技术方案
 
-- 状态：阶段 0–3 已实现并实测（G0/G1/G2/G3 通过）；阶段 4 仅 P4-1 完成、打包/离线首启/体积待做；阶段 5 的契约测试、升级 CI 工作流与本地破坏演练已完成（真实 GitHub 触发/PR 未执行）；未完成项与限制见 §13 与各节「实现现状」
+- 状态：阶段 0–3 已实现并实测；**2026-12-30 用户决策将桌面壳由 Tauri 2 改回 Electron（见 §0）**，Electron 开发态与发布运行时 staging 已实测；阶段 4 的 electron-builder 安装包与体积实测、阶段 5 的真实 GitHub 触发待完成；未完成项与限制见 §13 与各节「实现现状」
 - 上游基线：`deepseek-ai/deepseek-harness` `0.4.0-rc.1`（MIT，API 预稳定，允许破坏性变更）
 - 上游运行要求：Node `^24.22.3 || >=26.13.1`，包管理 `pnpm@11.28.5`
+
+## 0. 架构变更记录（2026-12-30：Tauri → Electron）
+
+用户明确要求「前端界面由 Tauri 切回 Electron，方便开发」，因此本方案自本日起以 **Electron 桌面壳** 为准；此前阶段 1–3 用 Tauri 2.13.1 完成的壳代码已移除，相关实现细节作为历史记录保留在 §13 / `docs/upstream-compat.md`，不再作为约束。
+
+保留不变的决策与约束：
+
+- 业务全部在 dsh Host（Node，`--profile workbench --no-open --host 127.0.0.1 --port 0`）；壳只做单实例、启动/停止 Host、解析就绪行、加载页/主窗口、退出清理。
+- Host 只监听 `127.0.0.1`；不传 `--public-url`/`--trusted-host`；不改上游源码；不占用 `desktop` profile。
+- 主窗口不获得任何桌面能力（无 preload、`nodeIntegration:false`、`contextIsolation:true`、`sandbox:true`，禁止离源导航）；只有内置加载页（`apps/desktop/src/loading/`）通过 preload 暴露 `host:start`/`host:stop`。
+- 三栏 UI 全部经自有 client 插件注册到上游既有 slot；不新增布局存储键/主题系统。
+- 发布版自带 Node 运行时与 dsh 依赖树（`apps/desktop/runtime/`，由 `scripts/stage-runtime.mjs` 生成）；开发期用系统 Node。注意 Electron 45.0.0 内置 Node 为 24.22.0，低于上游 `engines.node` 下界 24.22.3，**不能**用 `ELECTRON_RUN_AS_NODE` 直接充当 dsh 运行时。
+- 上游同步、契约测试、升级 CI、上游兼容记录机制不变。
+
+实现落点（Electron）：
+
+| 层 | 文件 | 说明 |
+| --- | --- | --- |
+| Electron main | `apps/desktop/src/main.mjs` | 单实例锁、加载页/主窗口、IPC 白名单（`host:start`/`host:stop`）、退出清理、日志 |
+| Host 管理 | `apps/desktop/src/dsh-host.mjs` | 运行时解析（开发/发布）、profile 引导、Host 子进程、就绪解析、token 打码 |
+| preload | `apps/desktop/src/preload.cjs` | 仅加载页：`contextBridge` 暴露 `window.workbenchDesktop.start()/stop()` |
+| 加载页 | `apps/desktop/src/loading/index.html` | 内置静态页，展示启动状态/错误（最后 50 行打码日志）/重试 |
+| 打包 | `apps/desktop/electron-builder.yml`、`apps/desktop/build/` | `extraResources: runtime`（node+dsh+bundles）；NSIS 配置；图标 |
+| 运行时 staging | `scripts/stage-runtime.mjs`、`packages/runtime/` | `pnpm deploy --prod --legacy --config.node-linker=hoisted` 产出 dsh 依赖树；复制 `runtime/node/node.exe` 与 `runtime/bundles/{workbench-bundle,workbench-ui}` |
+
+> 旧 Tauri 约束（Tauri capability、Job Object、WebView2 数据目录、`DSH_PERSON_WEBVIEW_DIR` 等）已随 Tauri 代码移除，不再适用。Electron 下强制结束 main 进程可能遗留 Host 子进程（详见 §5.2 限制），正常关闭/退出会终止 Host 进程树。
 
 ## 1. 需求与硬约束
 
 需求：
 
 1. 后端复用 DeepSeek Harness（dsh），不从零实现 Agent 后端（Agent 循环、模型适配、工具注册、会话持久化均由 dsh 提供）。
-2. 桌面壳采用 Tauri 2，目的一是减小体积，二是得到一个可安装的本地应用。
+2. 桌面壳采用 **Electron**（2026-12-30 由 Tauri 2 改回，方便开发），并得到一个可安装的本地应用；体积目标仍记录但不以牺牲开发效率为代价。
 3. 三栏布局：左 = 功能导航，中 = 工作台内容，右 = AI 对话窗口。
 4. 能定期从官方 GitHub 同步 dsh 并适配。
 
@@ -22,23 +48,24 @@
 | C3 | 上游 API 预稳定，定制必须留在自有 profile / bundle / plugin / patch 层，不改上游源码 | 上游版本说明与 bundle 机制 |
 | C4 | dsh 需要 Node 24/26 新版本，用户系统预装率低 | `apps/cli/package.json` 的 `engines.node` |
 | C5 | Web 端存在浏览器 trust fence 与 Cookie 鉴权：`Host` 必须是 loopback / bind IP / `trustedHosts`，带 `Origin` 时须同源；Token URL→Cookie 绑定 authority | `packages/client/connection/README.md`、`packages/host/authentication-token/README.md` |
-| C6 | Tauri 默认 IPC 只对随应用打包的资源开放；给远程来源开 IPC 风险高（远程页面可调 Tauri 命令） | Tauri 2 capabilities 文档 |
+| C6 | 桌面壳 IPC 只应对可信页面开放；给远程来源开放 Node/桌面 API 风险高（远程页面可调桌面命令）。Electron 下通过主窗口无 preload + `nodeIntegration:false` + `contextIsolation:true` + `sandbox:true` 隔离 | Electron 安全建议；C6 在 Electron 方案中的对应约束 |
 | C7 | 官方 Electron 桌面端的实现是「Electron 壳 + 完整 dsh Web 应用」，其 Node Host 以共享 profile runner 子进程方式启动 | `apps/desktop/README.md` |
 
 ## 2. 方案总览
 
-形态：**Tauri 壳 + Node sidecar 运行 dsh Host + 复用 dsh Web UI + 自有 client 插件实现三栏工作台**。
+形态：**Electron 壳 + Node 运行时（sidecar）运行 dsh Host + 复用 dsh Web UI + 自有 client 插件实现三栏工作台**。
 
 ```
-┌──────────────────────────── Tauri 应用进程 (Rust) ────────────────────────────┐
-│ 窗口 A（内置 splash，tauri://localhost；Windows 上为 http://tauri.localhost）   │
-│   └─ invoke host_start / host_stop（唯一对外暴露的 command，capability 白名单） │
-│ 进程管理：spawn → 解析 stdout "dsh web: <url>" → 就绪 → 退出时 kill             │
+┌──────────────────────── Electron 应用（main 主进程，Node）───────────────────────┐
+│ 窗口 A：内置加载页 loading/index.html（file://，仅此页有 preload）              │
+│   └─ window.workbenchDesktop.start()/stop() → ipcMain host:start / host:stop    │
+│ 进程管理：单实例锁 → ensureProfile → spawn → 解析 stdout "dsh web: <url>" →     │
+│           就绪 → 打开主窗口 → 关闭加载页；退出/窗口关闭时终止 Host 进程树       │
 └───────────────┬───────────────────────────────────────────────────────────────┘
-                │ 子进程（sidecar）
+                │ 子进程（Node：开发期系统 node；发布期 runtime/node/node.exe）
                 ▼
 ┌────────────── dsh Host（Node，profile = workbench）──────────────────────────┐
-│ dsh --profile workbench --no-open --host 127.0.0.1 --port 0                   │
+│ node <dsh bin.js> --profile workbench --no-open --host 127.0.0.1 --port 0     │
 │  ├─ webserver + token 鉴权（一次性 launch token → 签名 Cookie）               │
 │  ├─ Typert API Gateway（/api、/api/remote.mux WS）                            │
 │  ├─ base + web-app bundle 行（agent、工具、会话、sqlite 等）                   │
@@ -46,7 +73,7 @@
 └───────────────┬───────────────────────────────────────────────────────────────┘
                 │ 同源 HTTP + WebSocket（http://127.0.0.1:<port>）
                 ▼
-┌──────────── 窗口 B（WebView2 / WebKitGTK，加载 http://127.0.0.1:<port>/?token=…）┐
+┌──────────── 窗口 B（Electron renderer，加载 http://127.0.0.1:<port>/?token=…）──┐
 │ dsh Web UI（React 插件体系）                                                    │
 │  ├─ ui-layout  AppFrame：左栏 / 中区 / 右栏                                     │
 │  ├─ 自有 client 插件 workbench-ui：左功能导航、中工作台面板、右 AI 对话面板       │
@@ -54,22 +81,22 @@
 └──────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-核心思路：**Tauri 只做「进程管理 + 窗口 + 启动顺序」，不承载业务逻辑；所有 UI 与业务全部由 dsh 自己通过 loopback 提供**。这样：
+核心思路：**Electron main 只做「进程管理 + 窗口 + 启动顺序」，不承载业务逻辑；所有 UI 与业务全部由 dsh 自己通过 loopback 提供**。这样：
 
 - 天然满足 C1（走 profile 启动）、C3（定制在自有 bundle / client 插件里）。
-- 天然绕开 C5：WebView 直接以 `http://127.0.0.1:<port>` 为源访问，Host 是 loopback，Origin 同源，Cookie 与 WS 全部按上游设计工作，不需要任何代理或自建认证。
-- 天然满足 C6：加载远程 loopback 页面的窗口不授予任何 Tauri 权限，页面根本无法调 Rust；只有内置 splash 页面有少量 command 权限。
-- 体积：省掉 Electron 自带的 Chromium 与官方桌面端附带的 Python 运行时，只多一个 Node 运行时。
+- 天然绕开 C5：renderer 直接以 `http://127.0.0.1:<port>` 为源访问，Host 是 loopback，Origin 同源，Cookie 与 WS 全部按上游设计工作，不需要任何代理或自建认证。
+- 天然满足 C6：主窗口不挂 preload、`nodeIntegration:false`、`contextIsolation:true`、`sandbox:true`，页面无法调用任何 Electron/Node API；只有内置加载页通过 preload 暴露 `host:start`/`host:stop`。主窗口 `setWindowOpenHandler` 拒绝新窗口（外部链接交给系统浏览器），`will-navigate` 阻止离开 loopback origin 的导航。
+- 代价：Electron 自带 Chromium 使安装包/安装体积显著大于 Tauri 方案（体积数字见 §8），这是为开发便利接受的权衡。
 
 ## 3. 关键决策
 
 | 编号 | 决策点 | 结论 | 放弃的备选与原因 |
 | --- | --- | --- | --- |
-| D1 | 桌面壳 | Tauri 2（Rust + 系统 WebView） | Electron：体积大，与「减小体积」冲突；Tauri 已覆盖进程管理与窗口需求 |
+| D1 | 桌面壳 | **Electron 45（2026-12-30 用户决策改回，方便开发）** | Tauri 2（Rust + 系统 WebView）：开发/Rust 工具链成本高，已实现后按用户要求移除 |
 | D2 | 前端形态 | 复用 dsh 自带 Web UI，通过自有 client 插件改造成三栏工作台 | 独立前端消费 Typert Remote：需要自行重建会话、流式、文件预览、终端、布局等全部能力，同步成本高，且 `api-remotes` 能力集在构建期固定，跨版本容易断 |
-| D3 | Host 启动方式 | Rust 侧把 `dsh` 作为 sidecar 子进程启动：`dsh --profile workbench --no-open --host 127.0.0.1 --port 0` | 自建 Cordis 启动树 / 进程内挂载：违反 C1；`desktop` profile：违反 C2 |
-| D4 | Node 运行时 | 发布版随包携带 Node sidecar（匹配 `engines.node` 的官方构建）；开发期允许系统 Node，但引擎不匹配时直接报错 | 仅依赖系统 Node：命中率低（C4）；首启联网下载：离线不可用、企业网络易失败。可把「系统 Node 优先」作为可选开关，默认关闭 |
-| D5 | WebView 加载方式 | 内置 splash → Rust 启动 Host → 解析就绪输出 → 用 `dsh web: <url>` 打开主窗口 | 用 `tauri://localhost` 反代 dsh：跨源触发 C5 的 trust fence 与 SameSite Cookie 问题；仿 Desktop 私有 credential：需要额外 host 包与 Cookie 注入，首版收益低 |
+| D3 | Host 启动方式 | Electron main 以 Node 子进程启动 dsh CLI：`node <dsh bin.js> --profile workbench --no-open --host 127.0.0.1 --port 0`（等价 `dsh ...`） | 自建 Cordis 启动树 / 进程内挂载：违反 C1；`desktop` profile：违反 C2 |
+| D4 | Node 运行时 | 发布版随包携带 Node 24.22.3（`runtime/node/node[.exe]`，来自 `scripts/fetch-node-sidecar.mjs`，SHA256 校验）；开发期用系统 Node。Electron 45 内置 Node 为 24.22.0，低于 engines 下界，不能充当 dsh 运行时 | 仅依赖系统 Node：命中率低（C4）；首启联网下载：离线不可用；用 Electron 内置 Node：版本不满足 engines |
+| D5 | 加载方式 | 内置加载页（Electron `BrowserWindow` + preload）→ main 启动 Host → 解析就绪输出 → 主 `BrowserWindow` 加载 `dsh web: <url>` | 反代 dsh 到 file:///自定义协议：跨源触发 C5 的 trust fence 与 SameSite Cookie 问题；仿 Desktop 私有 credential：需要额外 host 包与 Cookie 注入，首版收益低 |
 | D6 | 鉴权 | 沿用上游 token URL → Cookie 流程（同浏览器） | 首版不引入私有认证 provider；演进项见 §6.3 |
 | D7 | 三栏实现 | 全部通过自有 client 插件注册到 `ui-layout` 的三个 slot；右栏对话首选复用上游会话组件，不可导出时回退自建面板（§7.3） | 直接改上游 UI 源码：违反 C3 |
 | D8 | 上游同步 | `@deepseek-ai/dsh` 以 npm 精确版本依赖，不 vendor、不 fork；自有代码全部是独立包；CI 自动升级 + 契约测试 | git submodule 携带上游源码：容易被诱惑改上游，diff 噪音大 |
@@ -87,29 +114,35 @@ dsh_person/
 ├─ package.json                    # pnpm workspace 根
 ├─ pnpm-workspace.yaml
 ├─ apps/
-│  └─ desktop/                     # Tauri 2 应用
-│     ├─ src-tauri/
-│     │  ├─ Cargo.toml
-│     │  ├─ tauri.conf.json        # externalBin: dsh-node；窗口定义；无 remote IPC
-│     │  ├─ capabilities/
-│     │  │  └─ splash.json         # 仅对内置 splash 页面授予 host_start/host_stop
-│     │  ├─ binaries/              # 打包时放入 Node sidecar（构建脚本准备，不入库）
-│     │  └─ src/
-│     │     ├─ main.rs
-│     │     ├─ host.rs             # 子进程生命周期、stdout 就绪解析、退出清理
-│     │     └─ profile.rs          # 首次引导：初始化 profile、安装 bundle
-│     └─ splash/                   # 内置 splash 页面（静态 HTML/JS）
+│  └─ desktop/                     # Electron 应用
+│     ├─ package.json              # main: src/main.mjs；electron / electron-builder
+│     ├─ electron-builder.yml      # NSIS + extraResources: runtime
+│     ├─ build/icon.ico            # 应用图标
+│     ├─ binaries/                 # Node sidecar（sidecar:node 生成，不入库）
+│     ├─ runtime/                  # stage:runtime 产物（node/dsh/bundles，不入库）
+│     └─ src/
+│        ├─ main.mjs               # Electron main：单实例、窗口、IPC 白名单、退出清理
+│        ├─ dsh-host.mjs           # 运行时解析、profile 引导、Host 子进程/就绪/清理
+│        ├─ preload.cjs            # 仅加载页：暴露 window.workbenchDesktop.start()/stop()
+│        └─ loading/index.html     # 内置加载页（状态/错误/重试）
 ├─ packages/
 │  ├─ workbench-bundle/            # dsh bundle：dsh.bundle.patch 指向 cordis.patch.yml
 │  │  ├─ package.json
 │  │  ├─ cordis.patch.yml
 │  │  └─ src/                      # host 侧插件（如需）
-│  └─ workbench-ui/                # dsh client 插件（package.json 含 dsh.client）
+│  ├─ workbench-ui/                # dsh client 插件（package.json 含 dsh.client）
 │     ├─ package.json
-│     └─ src/client.tsx            # 三栏工作台 UI
+│     └─ src/client/index.tsx      # 三栏工作台 UI
+│  └─ runtime/                     # 发布用 dsh 运行时打包锚点（pnpm deploy filter 目标）
 └─ scripts/
-   ├─ fetch-node-sidecar.{ps1,sh}  # 按引擎要求下载并校验 Node 二进制
-   └─ smoke-host.{ps1,sh}          # 启动冒烟：起 profile、抓 URL、探测 HTTP 200
+   ├─ fetch-node-sidecar.mjs       # 按 engines.node 下载并校验 Node 二进制（P4-1）
+   ├─ stage-runtime.mjs            # pnpm deploy + node + bundles → apps/desktop/runtime
+   ├─ build-packages.mjs           # 构建 workbench-ui / workbench-bundle
+   ├─ smoke-host.mjs               # 启动冒烟：起 profile、抓 URL、认证后探测 HTTP 200
+   ├─ contract.mjs                 # 契约测试入口（P5-2）
+   ├─ contract-ui.mjs              # Playwright + 系统 Edge/Chrome 的 UI 冒烟
+   ├─ upgrade.mjs                  # npm 新版检查 / --apply 改写版本与 PR 正文
+   └─ lib/dsh.mjs                  # 脚本共享的 dsh CLI/profile 定位与引导
 ```
 
 说明：
@@ -128,31 +161,34 @@ dsh_person/
    - 安装自有 bundle：`dsh plugin --profile workbench add <工作区内的 bundle 包目录>`（内部调用 pnpm，自动把 `link:` 依赖写入 profile `package.json` 的 `dependencies`，并把包名追加进 `dsh.profile.bundles`）。
    - profile 目录实测文件：`package.json`（`dsh.profile.bundles` + `dependencies`）、`cordis.yml`（空根配置，恒被重写）、`cordis.patch.yml`（用户层，默认 `[]`）、`node_modules`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`、`.plugin-manager`。
    - 编程等价物（仅备查，应用内仍走 CLI 序列、不自建启动树）：`@deepseek-ai/dsh/profile-boot` 导出 `initializeProfileFromDefault`、`prepareProfile`、`runProfile`、`homePatchPath`、`userAgentProfile`、`INSTALL_ANCHOR`、`PROFILE_ROOT_FILENAME`。
-2. 引导失败（网络、权限、引擎不匹配）时在 splash 上给出明确错误与修复命令，不静默降级。
+2. 引导失败（网络、权限、引擎不匹配）时在加载页上给出明确错误与修复命令，不静默降级。
 
 > 注意：`dsh profile` 子命令不存在（实测报 `profile "profile" does not exist`）；帮助应查 `dsh --help`（launcher）、`dsh plugin --help`（插件管理，透传 pnpm 参数）、`dsh --profile <name> --help`（app 参数）。以上命令为 P0-2 实测序列，阶段 1 由 `scripts/smoke-host` 固化；不得凭猜测写进代码。
 
-**实现现状（P2-2，阶段 1/2 已落地）**：
+**实现现状（Electron，已实测）**：
 
-- Rust 侧 `apps/desktop/src-tauri/src/profile.rs`：`resolve_runtime()` 定位 `node`（默认系统 `node.exe`，可用 `DSH_PERSON_NODE` 指向 sidecar）与 `<工作区>/node_modules/@deepseek-ai/dsh/lib/bin.js`；`ensure_profile()` 先检查 `$DSH_HOME/profiles/workbench/package.json`，缺失时执行上面的模板初始化命令，再检查 `dsh.profile.bundles` 是否含 `@dsh-person/workbench-bundle`，缺失时执行 `plugin --profile workbench add <bundle 目录>`；任一步失败都把打码后的 CLI 输出尾部与修复命令返回 splash。
-- 构建产物判定：`packages/workbench-bundle/package.json` 存在才安装 bundle；`pnpm run smoke:host` 用 `scripts/lib/dsh.mjs` 的同一序列（同样检查 `dsh.profile.bundles`）。
-- 子命令以 `node <bin.js> ...` 调用（等价于 `dsh` CLI 的 bin 入口；Windows 上避免 `.cmd` 壳进程的进程树/强杀问题），固定参数见 §5.2；没有自建 Cordis 启动树。
+- `apps/desktop/src/dsh-host.mjs`：`resolveRuntime()` 定位运行时——开发期用系统 `node`（或 `DSH_PERSON_NODE`）与仓库 `node_modules/@deepseek-ai/dsh/lib/bin.js`；发布期用 `process.resourcesPath/runtime` 下的 `node/node[.exe]` 与 `dsh/node_modules/@deepseek-ai/dsh/lib/bin.js`（可用 `DSH_PERSON_RUNTIME_DIR` 强制指定，用于开发态验证发布行为）。`ensureProfile()` 先检查 `$DSH_HOME/profiles/workbench/package.json`，缺失时执行模板初始化命令。
+- bundle 安装：**开发期**执行 `dsh plugin --profile workbench add <workspace>/packages/workbench-bundle`（pnpm link，便于改 UI 后刷新即生效）；**发布期**（`packaged=true`，资源目录）把 `runtime/bundles/workbench-bundle` 与 `runtime/bundles/workbench-ui` 的真实文件复制到 profile 的 `node_modules/@dsh-person/`，并更新 profile `package.json` 的 `dependencies`（`link:`）与 `dsh.profile.bundles`——不调用 pnpm、不访问网络，支持离线首启。已用 `DSH_PERSON_RUNTIME_DIR=apps/desktop/runtime` + 全新 `DSH_HOME` 实测：模板初始化 + 直接复制安装 + Host 就绪 + 主窗口加载全部成功。
+- 子命令以 `runtime.node <dsh bin.js> ...` 调用（等价于 `dsh` CLI 的 bin 入口）；`pnpm run smoke:host` 用 `scripts/lib/dsh.mjs` 的同一序列做开发侧冒烟；没有自建 Cordis 启动树。
+- 发布运行时来自 `scripts/stage-runtime.mjs`：`pnpm deploy --prod --legacy --config.node-linker=hoisted` 产出 dsh 依赖树（本机实测 ~656 MB），加上 Node sidecar 与自有 bundles，`apps/desktop/runtime` 本机实测 745.5 MB（未压缩）。Electron 45.0.0 内置 Node 为 24.22.0，低于上游 engines 下界，故仍需独立 Node 24.22.3 运行时。
 
-> 尚未实现：发布形态下 bundle 与 `dsh` 依赖树来自 Tauri 资源目录（当前用工作区路径）；离线首启的 profile 预烘焙/不联网安装 bundle 尚未验证（见 §13「遗留假设」）。
+> 尚未验证：electron-builder 安装包构建与安装后首启（见 §13）；`pnpm deploy` 产物中对未使用上游 bundle 的裁剪；跨平台（仅 Windows 实测）。
 
 ### 5.2 启动时序
 
 ```
-Rust main
-  ├─ 单实例锁（已有实例则聚焦已有窗口并退出）
-  ├─ spawn: dsh --profile workbench --no-open --host 127.0.0.1 --port 0
-  │     env: 继承 $DSH_HOME；PATH 前置 sidecar node；不继承无关敏感环境变量
+Electron main（Node）
+  ├─ 单实例锁（requestSingleInstanceLock；第二实例触发 second-instance 聚焦已有窗口后退出）
+  ├─ 创建加载页 BrowserWindow（file://loading/index.html，仅此页挂 preload）
+  ├─ 加载页调用 window.workbenchDesktop.start() → ipcMain.handle('host:start')
+  ├─ resolveRuntime → ensureProfile → spawn(node, [dsh bin.js, ...HOST_ARGS])
+  │     env: 白名单 + DSH_HOME；PATH 前置 runtime node 目录；不继承 ELECTRON_RUN_AS_NODE/DSH_* 等
   ├─ 逐行读 stdout/stderr
   │     ├─ 匹配 "dsh web: <url>" → 解析出 http://127.0.0.1:<port>/?token=...
-  │     ├─ 60s 未就绪 → kill 子进程，splash 报错（附最后 50 行日志）
+  │     ├─ 60s 未就绪 → kill 子进程树，拒绝 host:start（错误附最后 50 行打码日志）
   │     └─ 子进程提前退出 → 同上
-  ├─ 创建主窗口，url = 就绪 URL；关闭 splash
-  └─ 主窗口/应用退出 → 先 kill 子进程，再退出 Rust 进程
+  ├─ 创建主 BrowserWindow 加载就绪 URL（无 preload / nodeIntegration:false / contextIsolation / sandbox）；关闭加载页
+  └─ 主窗口关闭 / window-all-closed / before-quit → 终止 Host 进程树 → 退出 Electron
 ```
 
 要点：
@@ -161,18 +197,20 @@ Rust main
 - `--host 127.0.0.1` 只监听回环；不传 `--public-url`、不传 `--trusted-host`。
 - `--no-open` 阻止 dsh 自己打开系统浏览器。
 - 就绪判定**只依赖** `dsh web: <url>` 这一上游稳定输出（实测格式 `dsh web: http://127.0.0.1:<port>/?token=<token>`），不靠轮询端口猜。
-- 子进程被杀/崩溃：主窗口显示「Host 已退出」并提供重启按钮，不自动无限重启（避免刷屏）。
-- Windows 下把子进程放入 Job Object（或等价的强杀兜底），防止 Rust 进程异常退出后遗留 Node 进程。
+- 子进程就绪后崩溃：当前仅记录日志并清空句柄，主窗口保持显示（未实现「Host 已退出」遮罩/重启按钮；需关闭应用重开）。自动化检测为后续项。
+- 强杀兜底：Electron 无 Rust Job Object 等价物；正常关闭/退出时会 `taskkill /pid <host> /T /F`（Windows）或 kill 进程组（POSIX）终止 Host 进程树。**已知限制**：若 Electron main 被外部强杀（如 `taskkill /PID <main> /F` 不带 `/T`），Host 子进程可能遗留，需手动清理；后续可加 watchdog/Job Object 辅助模块或启动时清理自家孤儿进程。
 
-**实现现状（P1-3/4/5/6，已实测）**：
+**实现现状（Electron，已实测）**：
 
-- 命令：`node <workspace>/node_modules/@deepseek-ai/dsh/lib/bin.js --profile workbench --no-open --host 127.0.0.1 --port 0`（`host::HOST_ARGS` 常量固定这 7 个参数；无 `--public-url`/`--trusted-host`）。`host.rs::parse_ready_line()` 只接受 `http://127.0.0.1:<port>/?token=<token>` 形式的就绪行，单元测试覆盖带前缀日志、非法行忽略、就绪等待、超时、提前退出、token 打码与日志上限。
-- 环境变量白名单（`profile::whitelisted_env`）：Windows 仅传 `SYSTEMROOT/WINDIR/PATH/PATHEXT/COMSPEC/TEMP/TMP/USERPROFILE/APPDATA/LOCALAPPDATA/HOMEDRIVE/HOMEPATH/SYSTEMDRIVE/PROGRAMDATA/PROGRAMFILES*/NUMBER_OF_PROCESSORS/PROCESSOR_ARCHITECTURE/OS` 及显式设置的 `DSH_HOME`；不继承 `ELECTRON_RUN_AS_NODE`、`DSH_*` 等桌面环境变量。POSIX 传 `PATH/HOME/USER/LOGNAME/LANG/LC_ALL/TMPDIR/SHELL` 与 `DSH_HOME`。
-- splash 为构建内静态页（`apps/desktop/splash/index.html`），仅 `capabilities/splash.json` 授予 `allow-host-start`/`allow-host-stop`（`build.rs` 的 `AppManifest` 只暴露这两个命令）；主窗口 `label=main` 加载 loopback URL，不匹配任何 capability。失败时 splash 展示错误与最后 50 行已打码 Host 日志，并可点「重试」再次调用 `host_start`。
-- 清理：`on_window_event(CloseRequested)` 对 `main` 先 `HostState::stop()`；`RunEvent::ExitRequested/Exit` 再次停止；`RunningHost::Drop` 兜底 kill。Windows 下子进程加入带 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Job Object。已实测：关闭主窗口、强杀 Rust 进程（`Stop-Process -Force`）后都无残留 Host Node 进程；第二实例由 `tauri-plugin-single-instance` 聚焦已有窗口并以退出码 0 退出，Host 仍只有一个。
-- 诊断日志：`app_log()` 追加到 `%LOCALAPPDATA%\com.dsh-person.workbench\desktop.log`（失败回退 `%TEMP%\com.dsh-person.workbench\desktop.log`，可用 `DSH_PERSON_LOG` 覆盖）；日志行同样打码。
-- WebView2 数据目录：默认 `app_local_data_dir()/EBWebView`，可用 `DSH_PERSON_WEBVIEW_DIR` 覆盖（仅用于宿主环境限制写用户目录时验证；正常用户无需设置）。
-- **尚未实现**：就绪后 Host 崩溃的运行时检测与主窗口内「Host 已退出/重启」界面（当前仅在 splash 启动阶段报错与重试；就绪后主窗口崩溃需关闭应用重开）。发布形态的资源路径解析待阶段 4。
+- 启动参数：`node <dsh bin.js> --profile workbench --no-open --host 127.0.0.1 --port 0`（`dsh-host.mjs::startHost` 固定 argv；无 `--public-url`/`--trusted-host`）。就绪行正则只接受 `http://127.0.0.1:<port>/?token=<token>`；60s 超时与子进程提前退出都 reject 并附最后 50 行打码日志。
+- 环境变量白名单（`dsh-host.mjs::buildEnv`）：与之前 Rust 实现一致（Windows 仅 SYSTEMROOT/WINDIR/PATH/PATHEXT/COMSPEC/TEMP/TMP/USERPROFILE/APPDATA/LOCALAPPDATA/HOMEDRIVE/HOMEPATH/SYSTEMDRIVE/PROGRAMDATA/PROGRAMFILES*/NUMBER_OF_PROCESSORS/PROCESSOR_ARCHITECTURE/OS + DSH_HOME；POSIX PATH/HOME/USER/LOGNAME/LANG/LC_ALL/TMPDIR/SHELL + DSH_HOME），不继承 `ELECTRON_RUN_AS_NODE` 等桌面变量。
+- 加载页（`apps/desktop/src/loading/index.html`）通过 `window.workbenchDesktop.start()/stop()`（preload `contextBridge`）调用 `ipcMain.handle('host:start'/'host:stop')`；失败展示错误与打码日志并可重试。设置加载页 CSP meta（`default-src 'none'; style-src/script-src 'unsafe-inline'`）。
+- 主窗口：`BrowserWindow` 无 preload、`nodeIntegration:false`、`contextIsolation:true`、`sandbox:true`、`webSecurity:true`；`setWindowOpenHandler` 拒绝新窗口（http/https 用系统浏览器打开）；`will-navigate` 阻止离开就绪 URL origin。主窗口标题随 dsh 页面变化。
+- 单实例：`app.requestSingleInstanceLock()`；第二实例退出并触发 `second-instance` 聚焦已有主窗口/加载页（本机 Electron 实测窗口与 Host 均唯一——已用 dev 模式启动验证；第二实例退出由 `requestSingleInstanceLock` 语义保证）。
+- 清理：主窗口 `closed` → `stopHost()` + `app.quit()`；`before-quit` 再次 `stopHost()`；`window-all-closed` → `app.quit()`；`stopHost()` 在 Windows 用 `taskkill /pid <pid> /T /F` 终止 Host 进程树。实测（Electron 45.0.0 dev 模式）：正常启动→加载页→Host 就绪（约 5–8s）→主窗口加载 loopback URL；`taskkill /PID <electron main> /T /F` 后无残留 Host；`--no-sandbox` 仅在受限宿主环境测试时需要（主进程默认保持 sandbox）。
+- 日志：`apps/desktop/src/main.mjs::appLog` 追加到 Electron `userData/desktop.log`（可用 `DSH_PERSON_LOG` 覆盖），所有行经 `redact()`；实测日志无 token。`DSH_PERSON_USER_DATA` 可覆盖 userData（测试/受限环境）。
+- 开发态启动：`pnpm --filter @dsh-person/desktop dev`（`electron .`）；Windows 下需系统 Node 满足 `engines.node`（本机 Node v26.15.1）。发布态由 `electron-builder.yml` 的 `extraResources: runtime` 提供 Node 24.22.3 与 dsh 依赖树；staging 产物本机实测能独立启动（见 §5.1）。
+- **尚未完成/未验证**：electron-builder 的 `--dir`/NSIS 安装包实际构建结果与安装后首启（见 §13）；跨平台未测；就绪后 Host 崩溃提示/重启；强杀 main 时 Host 孤儿兜底。
 
 P0-3 实测样例（Windows，token 已打码）：
 
@@ -202,11 +240,10 @@ READY port=6034 ms=5106
 ### 6.1 首版
 
 - Host 仅监听 `127.0.0.1`，端口随机。
-- 启动 token 只在 Rust 内存（等待就绪）与主窗口加载的 URL 中出现；不写入诊断日志、错误提示或应用输出（`redact_token` 负责打码，单测覆盖）；进程退出即失效。
-- Tauri 侧**不配置**任何远程 IPC 授权（不开启远程域 capability），主窗口加载 loopback 后不具备调用 Tauri 命令的能力。
-- sidecar 的环境变量做白名单化，避免把桌面进程的敏感变量泄给 Host 子进程。
-- splash 的 capability 只匹配 `windows: ["splash"]`，权限只含 `allow-host-start`/`allow-host-stop`；`withGlobalTauri` 仅为 splash 的静态页提供 `window.__TAURI__`。主窗口无 capability，因此页面不能调用任何 Tauri 命令。
-- WebView2 的数据目录独立于其他应用（默认在应用本地数据目录下），不与其他 WebView2 应用共享。
+- 启动 token 只在 Electron main 内存（等待就绪）、加载页与主窗口加载的 URL 中出现；不写入诊断日志、错误提示或应用输出（`redact()` 打码，日志与 `contract-ui.mjs` 均有校验）；Host 进程退出即失效。
+- 主窗口**不挂 preload**，`nodeIntegration:false`、`contextIsolation:true`、`sandbox:true`、`webSecurity:true`，加载 loopback 后页面无法调用任何 Electron/Node API；只有内置加载页（`file://`）通过 preload 暴露 `host:start`/`host:stop` 两个 IPC。`will-navigate` 阻止离源导航，`setWindowOpenHandler` 拒绝新窗口。
+- 环境变量白名单化，避免把 Electron/桌面进程的敏感变量（如 `ELECTRON_RUN_AS_NODE`）泄给 Host 子进程；主进程日志对 token 打码。
+- 加载页设置 CSP meta（无远程资源，仅内联脚本/样式）；用户数据目录默认 Electron `userData`，不与其他 Electron 应用共享；测试可用 `DSH_PERSON_USER_DATA` 覆盖。
 
 ### 6.2 已验证的边界
 
@@ -215,7 +252,7 @@ READY port=6034 ms=5106
 
 ### 6.3 演进项（不阻塞首版）
 
-若需要「WebView 中完全不出现 token」：可仿官方 Electron 桌面端，在自有 bundle 中挂载一个私有 credential provider（参考 `apps/desktop` 与 `apps/desktop-host` 的 Host 侧实现），由 Rust 生成随机 credential 并通过私有通道注入，Host 直接创建 owner Peer。代价是额外维护 host 包与 WebView Cookie 注入逻辑，收益是隐藏 token。等上游该路径稳定后再评估。
+若需要「窗口中完全不出现 token」：可仿官方 Electron 桌面端，在自有 bundle 中挂载一个私有 credential provider（参考上游 `apps/desktop` 与 `apps/desktop-host` 的 Host 侧实现），由 Electron main 生成随机 credential 并通过私有通道注入，Host 直接创建 owner Peer。代价是额外维护 host 包与 Cookie 注入逻辑，收益是隐藏 token。等上游该路径稳定后再评估。
 
 ## 7. 三栏工作台 UI
 
@@ -305,8 +342,8 @@ READY port=6034 ms=5106
 
 | 组成 | 说明 | 压缩后量级（估算） |
 | --- | --- | --- |
-| Tauri 运行时 + 应用 Rust 代码 | 不携带浏览器内核 | 3–8 MB |
-| WebView2 | Windows 11 系统自带；Windows 10 可能需要引导安装 | 0 / 外部 |
+| Electron 运行时（Chromium + Node 主进程） | 随应用分发 | 需实测（本机 electron.exe 约 250 MB，未压缩） |
+| Electron 应用自身代码/asar | `apps/desktop/src` + 图标 | 很小 |
 | Node sidecar | 官方 Node 24/26 构建 | ~35–45 MB |
 | `@deepseek-ai/dsh` 依赖树 | 含 sqlite、web 构建产物、pnpm 工具链相关 | ~60–120 MB（需实测） |
 | 自有 bundle + UI | 很小 | < 2 MB |
@@ -320,20 +357,22 @@ READY port=6034 ms=5106
 | 仓库 `node_modules`（开发态，含所有 workspace 工具/测试依赖） | 720.2 MB | 不能直接等同安装包体积；`pnpm deploy --prod` 后需重测 |
 | `@deepseek-ai/*` 相关 `.pnpm` 目录 | 423.1 MB | 含 dsh 及全部上游包；生产裁剪后需重测 |
 | 自有包构建产物 `lib/` | 42.1 KB | `workbench-ui` + `workbench-bundle`（未压缩源码映射等） |
-| Tauri debug 可执行文件 `dsh-person-desktop.exe` | 12.5 MB | 未 strip；release 体积待阶段 4 实测 |
-| 安装包（NSIS） | 未构建 | P4-2..P4-5 待完成，不虚构数字 |
+| 发布 runtime staging（`apps/desktop/runtime`） | **745.5 MB（未压缩）** | `stage:runtime` 产出：Node 24.22.3（89.6 MB）+ dsh deploy 依赖树（约 656 MB）+ bundles；含大量未裁剪上游包 |
+| Electron 45.0.0 的 `electron.exe` | 249,797,632 字节（约 238 MB） | 本机缓存的 Electron 45.0.0 发行文件；未压缩 |
+| `electron-builder --dir` 解包目录 `win-unpacked` | **1102.2 MB（未压缩）** | 含 Electron 运行时 + `resources/runtime`（745.5 MB）+ `app.asar` 0.03 MB；本机实测（NSIS 压缩后另测） |
+| 安装包（NSIS） | 未构建/未实测 | P4-3 待完成，不虚构数字 |
 
-> 结论：诚实数据表明开发态 / 未裁剪依赖树远大于原估算；安装包体积需在 stage 4 用 `pnpm deploy`/裁剪后实测并回填，不以估算替代。
+> 结论：Electron 方案体积显著大于 Tauri 估算（这是用户为开发便利接受的权衡）；`pnpm deploy` 产物未裁剪，约 656 MB；安装包体积需在后续裁剪/压缩后实测并回填，不以估算替代。
 
 优化手段：
 
-1. 不携带 Electron/Chromium、不携带 Python（官方桌面端两者都带）。
+1. Electron 必须携带 Chromium；不再追求“无浏览器内核”。
 2. profile 只装必需插件，不用的 bundle 行用 patch `disabled` 关掉。
 3. 依赖树裁剪：只保留生产依赖，去 sourcemap、类型、测试夹具。
 4. 压缩：NSIS/MSI 压缩；Node 二进制不重编（重编既伤兼容也省不了多少）。
 5. 可选瘦身模式：默认仍是自带 Node（离线可用）；提供「检测系统 Node（满足 `engines.node`）则复用」的开关，用来进一步减小安装包。
 
-诚实结论：体积下限由 Node 运行时 + dsh 依赖树决定，Tauri 省掉的是浏览器内核和官方桌面端的附加运行时。**是否「小」要以实测与 Electron 桌面端对比为准**，方案中不虚构具体数字。
+诚实结论：Electron 方案的体积下限由 Electron 运行时 + Node 运行时 + dsh 依赖树决定。当前 staging 实测约 745.5 MB（未压缩，另加 Electron 发行文件），后续裁剪 dsh 依赖树（未使用 bundle、sourcemap、测试夹具、非必要平台二进制）是主要优化方向。**具体安装包大小以实测为准**，方案中不虚构数字。
 
 ## 9. 上游同步机制
 
@@ -361,20 +400,19 @@ READY port=6034 ms=5106
 | 上游 `0.x` 破坏性变更 | 启动参数/导出/补丁 id 失效 | 契约测试 + 精确版本 pin + CI 升级 PR；升级前不自动发布 |
 | 右栏无法复用上游对话组件（路径 A 不成立） | 需自建对话面板 | 实现前先做导出面探针；自建面板走 `@Remote` stream，功能范围先收敛到「发消息 + 流式回复 + 工具状态」 |
 | Node 版本要求过新 | 用户机器无合适 Node | 自带 sidecar 为默认；系统 Node 仅作可选开关 |
-| Windows 10 缺 WebView2 | 窗口空白 | 安装器引导安装 WebView2 运行时（Tauri bundler 支持） |
-| 遗留 Node 子进程 | 占端口、占内存 | Job Object / 退出清理 / 启动时检测并清理自家孤儿进程 |
+| 遗留 Node 子进程 | 占端口、占内存 | 正常关闭/退出用 `taskkill /T /F` 或 kill 进程组清理；后续可加 watchdog/启动时清理自家孤儿进程（强杀 main 时当前可能遗留，见 §5.2） |
 | 端口/Cookie 多 Host 冲突 | 登录态互相踢掉 | 单实例锁；`--port 0`；不并存多 Host |
-| 体积不达预期 | 「减小体积」目标落空 | 先量测再优化（裁剪依赖、禁用无用行）；如实对比 Electron 桌面端 |
+| 体积偏大（Electron + Node + dsh 树） | 安装包大、下载/安装慢 | 先量测再优化（裁剪 dsh 依赖树、禁用无用 bundle 行、NSIS 压缩）；以实测为准 |
 | 复用 Web UI 与「工作台」心智冲突 | 中栏不是聊天，布局与上游默认相反 | 全部经自有插件控制 slot 内容，上游模板不感知 |
 
 ## 11. 验证与验收
 
 功能验收：
 
-- 安装后首次启动能自动完成 profile 引导并打开窗口，无控制台操作。— **开发态已验证（splash→Host→主窗口）**；安装包未验证（P4-2..P4-4）。
+- 安装后首次启动能自动完成 profile 引导并打开窗口，无控制台操作。— **Electron 开发态已验证（加载页→Host→主窗口）**；用 `DSH_PERSON_RUNTIME_DIR` 指向 staging runtime + 全新 `DSH_HOME` 验证了发布路径的模板初始化与 bundle 直接复制安装（不调用 pnpm）；electron-builder 安装包未验证（P4-3）。
 - 左栏点选中项 → 中栏切换对应工作台面板；右栏对话可发消息并流式返回。— **已验证（分开验证；中栏工作台面板激活时右栏按上游行为收起，见 §7.2/§7.3）**。
-- 退出应用后无残留 Node 进程。— **已验证（正常关闭与强杀 Rust 进程后均无残留）**。
-- 断网时仍能启动（不依赖首启下载）。— **未验证**（依赖首启 `dsh plugin add` 的离线可行性，P4-4 待办）。
+- 退出应用后无残留 Node 进程。— **Electron 正常退出/中继清理路径已实现；测试中用 `taskkill /T /F` 杀整棵 Electron 进程树后无残留 Host**；强杀 Electron main（不带 `/T`）可能遗留 Host，见 §5.2 限制。
+- 断网时仍能启动（不依赖首启下载）。— **发布路径设计为不联网**（runtime 自带 Node/dsh/bundles，profile 引导直接复制 bundle、不调用 pnpm）；全新 `DSH_HOME` 的本地 staging 实测成功；严格断网环境未实测（待 P4-4）。
 
 工程验收：
 
@@ -388,26 +426,26 @@ READY port=6034 ms=5106
    - 用系统 Node 手动跑 `dsh --profile workbench ...`，确认 `dsh web: <url>` 输出格式与 `--port 0` 行为。
    - 查清 `ui-conversation` / `ui-chat` 的导出面，确定右栏走路径 A 还是 B。
    - 查清 profile 初始化与 bundle 安装的确切 CLI 参数。
-2. **阶段 1：最小可运行壳**：Tauri 窗口 + sidecar 启动 dsh + splash 跳转 + 退出清理。
+2. **阶段 1：最小可运行壳**：桌面壳 + Host 启动 dsh + 加载页跳转 + 退出清理（2026-12-30 由 Tauri 改为 Electron 重新落地）。
 3. **阶段 2：workspace 与自有包**：`workbench-bundle` patch、`workbench-ui` 客户端插件骨架。
 4. **阶段 3：三栏工作台**：左导航、中内容、右对话落地。
-5. **阶段 4：打包与体积**：Node sidecar、WebView2 引导、安装器、体积量测。
+5. **阶段 4：打包与体积**：Node 运行时（sidecar/runtime staging）、electron-builder 安装器、离线首启、体积量测。
 6. **阶段 5：同步流水线**：契约测试、升级 CI、`docs/upstream-compat.md`。
 
 ## 13. 假设结论、实现现状与遗留假设
 
-探针环境（P0-1）：Node `v24.22.3`、`pnpm@11.28.5`、`@deepseek-ai/dsh@0.4.0-rc.1`（`pnpm exec dsh --version` → `0.4.0-rc.1`）。探针在仓库 `.cache/probe` 临时目录完成（不入库）。阶段 1–3 实现与实测环境：Windows 11、系统 Node `v26.15.1`、`pnpm@11.28.5`、Rust 1.101.0、Tauri 2.13.1（开发态）。
+探针环境（P0-1）：Node `v24.22.3`、`pnpm@11.28.5`、`@deepseek-ai/dsh@0.4.0-rc.1`（`pnpm exec dsh --version` → `0.4.0-rc.1`）。探针在仓库 `.cache/probe` 临时目录完成（不入库）。阶段 1–3 实现与实测环境：Windows 11、系统 Node `v26.15.1`、`pnpm@11.28.5`；桌面壳在迁移前用 Rust 1.101.0 + Tauri 2.13.1 验证，**2026-12-30 起已改为 Electron 45.0.0**（内置 Node 24.22.0；发布运行时用独立 Node 24.22.3）。
 
 ### 13.1 原六条假设
 
 | 假设 | 结论 | 依据 | 遗留 |
 | --- | --- | --- | --- |
-| `dsh web: <url>` 是稳定的就绪信号 | 已确认（P0-3、P1-4 单测） | Windows 实测 stdout 输出 `dsh web: http://127.0.0.1:<port>/?token=<REDACTED>`；`host.rs::parse_ready_line` 只接受回环 URL + 非空 token；`dsh-web-app` README「Readiness」 | — |
+| `dsh web: <url>` 是稳定的就绪信号 | 已确认（P0-3、Electron 实测） | Windows 实测 stdout 输出 `dsh web: http://127.0.0.1:<port>/?token=<REDACTED>`；`dsh-host.mjs::startHost` 只接受回环 URL + 非空 token（原 Rust 单测已随 Tauri 移除，同逻辑在 Electron 日志与 smoke/contract 中验证）；`dsh-web-app` README「Readiness」 | — |
 | `--port 0` 在 Windows 上可用 | 已确认（P0-3、P1-7 冒烟） | 多次实测由 OS 分配不同端口，URL 行与端口一致；`--no-open` 不自动开浏览器 | — |
-| profile `workbench` 可用官方模板初始化并安装自有 bundle | 已确认（P0-2、P2-2、P2-4） | 模板初始化 + `dsh plugin --profile workbench add <bundle>` 在隔离与真实 `DSH_HOME` 都成功；Rust `profile.rs` 与 `scripts/lib/dsh.mjs` 自动化该序列；bundle 依赖须用 `link:../workbench-ui` | 发布形态的离线首启（P4-4）待验证 |
+| profile `workbench` 可用官方模板初始化并安装自有 bundle | 已确认（P0-2、P2-2、P2-4、Electron 实测） | 模板初始化 + `dsh plugin --profile workbench add <bundle>` 在隔离与真实 `DSH_HOME` 都成功；Electron `dsh-host.mjs` 与 `scripts/lib/dsh.mjs` 自动化该序列；发布态直接复制 bundles 到 profile（不调用 pnpm）已用 staging runtime + 全新 DSH_HOME 实测；bundle 依赖须用 `link:../workbench-ui` | 严格断网环境未实测（P4-4） |
 | `ui-conversation` 组件可独立挂载到右栏 | 原表述不成立，但**路径 A 成立**（P0-4、P3-3） | `conversation.content` 工厂 `variant: 'embedded'` + `FixedChatConversationView` + `sidebarRightTabs.register` + `sidebar.right.pane.tab`；真实模型流式回复实测成功 | 中栏为工作台面板时右栏被上游收起（13.2） |
 | `dsh.client` 插件注入能拿到中区/右栏 slot | 已确认（P0-5、P2-4、P3 实测） | 启动清单含 `@dsh-person/workbench-ui`；组合资源 URL 200；左栏/中栏/右栏注册均实际渲染；`dsh.client.inject` 与 Cordis `inject` 区分见 §7.5 | 无（但真实服务 URL 不是 `/plugins/<id>/client.js`，见 13.2） |
-| WebView 直接加载 `http://127.0.0.1:<port>/?token=...` 能建立 WS 与 Cookie | 已确认（P1-5，Tauri 2.13.1 实测） | Tauri 主窗口加载就绪 URL，实际显示完整 dsh Web UI 且能完成右栏会话流式回复（WebSocket）；HTTP 303→Cookie→200 链路在 smoke 与契约测试中验证 | 无 |
+| 窗口直接加载 `http://127.0.0.1:<port>/?token=...` 能建立 WS 与 Cookie | 已确认（P1-5，Tauri 2.13.1 实测；Electron 45.0.0 已加载 Web UI） | Tauri 主窗口曾实测完整 Web UI 与右栏流式；Electron 主窗口实测加载就绪 URL（日志「主窗口已加载 loopback URL」）；HTTP 303→Cookie→200 与右栏真实流式在 smoke/contract 与 Playwright 契约测试中验证 | Electron 下真实 WebSocket 流式尚未单独重跑契约（contract 走浏览器）；建议回归一次 |
 
 ### 13.2 实现中发现并确认的上游契约（新增）
 
@@ -419,19 +457,22 @@ READY port=6034 ms=5106
 | 会话头部 utilities 时机 | 已确认：blank hero 阶段不渲染，active 后出现 | 影响「AI 对话」重开按钮仅在会话激活后可见；空白会话由自动打开兜底 |
 | bundle 依赖写法 | 已确认：`link:../workbench-ui` 在仓库 workspace 与 profile 均可用；`workspace:*` 在 profile 失败 | `workbench-bundle/package.json`、`pnpm-lock.yaml`、`ui-report.md` §5.3 |
 | 组合资源鉴权 | 记录：`/plugins/??...` 无 Cookie 实测 200，`/` 无 Cookie 401 | 上游现状，未在自有包绕过；升级时复查 |
-| Host 启动命令实现 | 记录：实际以 `node <dsh bin.js> --profile workbench --no-open --host 127.0.0.1 --port 0` 调用（等价 `dsh` CLI）；未自建 Cordis 树 | `host.rs::HOST_ARGS`、`profile.rs::resolve_runtime`；单测锁定参数 |
-| 运行环境限制（非产品缺陷） | 记录：宿主环境若禁止写 `%LOCALAPPDATA%`，WebView2 会创建失败（0x800700AA / 0x8000FFFF）；`DSH_PERSON_WEBVIEW_DIR` 可指向可写目录；`DSH_PERSON_LOG` 可覆盖日志路径 | P1-5 排障过程；正常桌面用户无需设置 |
+| Host 启动命令实现 | 记录：实际以 `node <dsh bin.js> --profile workbench --no-open --host 127.0.0.1 --port 0` 调用（等价 `dsh` CLI）；未自建 Cordis 树 | `apps/desktop/src/dsh-host.mjs::startHost`（Electron）；原 Rust `host.rs/profile.rs` 已移除 |
+| 运行环境限制（非产品缺陷） | 记录：受限宿主环境（无法写用户目录/Chromium sandbox 受限）下启动 Electron 需把 `DSH_PERSON_USER_DATA`、`DSH_PERSON_LOG`、`TEMP/TMP` 指向可写目录，并可能需 `--no-sandbox`（仅测试环境；正常桌面用户无需设置） | Electron 实测排障；Tauri/WebView2 时代的 `DSH_PERSON_WEBVIEW_DIR` 等已随代码移除 |
+| Electron 内置 Node 版本 | 已确认：Electron 45.0.0 内置 Node 24.22.0，低于 dsh engines 下界 24.22.3，不能作为 dsh 运行时 | `electron -e process.versions.node` 实测；发布版必须用 `runtime/node`（24.22.3） |
 
 ### 13.3 遗留假设/未完成（不阻塞开发态 G1–G3，阻塞发布）
 
 | 项 | 状态 | 计划 |
 | --- | --- | --- |
-| P4-2 打包集成 Node sidecar 与 dsh 依赖树 | 未完成：sidecar 下载脚本已完成（`scripts/fetch-node-sidecar.mjs`，v24.22.3，SHA256 校验，产物 `binaries/dsh-node-<triple>.exe`）；`tauri.conf.json` 尚未配置 `externalBin`/`resources`，Rust 仍解析工作区路径 | 用 `pnpm deploy --prod` 产出 runtime 目录 → `externalBin` + `resources` → 生产路径解析；验证无系统 Node 可启动 |
-| P4-3 安装器/WebView2 引导/图标 | 部分：图标已生成（`icons/*`）；NSIS 配置未验证 | 构建安装包并实测安装/启动 |
-| P4-4 离线首启 | 未验证：首启 `dsh plugin add` 需 pnpm，是否联网未知 | 预烘焙 profile 或保证 runtime 自带 pnpm 且不访问 registry，再断网实测 |
-| P4-5 体积实测 | 部分：见 §8 本机实测（Node zip 36.0 MB / node.exe 89.6 MB / 开发态 node_modules 720.2 MB / debug exe 12.5 MB）；安装包未构建 | 打包后实测安装包与安装后磁盘并替换 §8 |
+| P4-2 运行时集成（Electron） | **完成（Windows unpacked 已验证）**：`scripts/fetch-node-sidecar.mjs` 产出 Node 24.22.3；`scripts/stage-runtime.mjs` 产出 `apps/desktop/runtime`（745.5 MB）；`electron-builder.yml` `extraResources: runtime`；`electron-builder --dir` 成功生成 `win-unpacked`（1102.2 MB）；**打包后的 `dsh-person.exe` 实测**：app.isPackaged=true，从 `resources/runtime` 解析 node/dsh，全新 `DSH_HOME` 下模板初始化（首次约 30–39s）→ bundles 直接复制 → Host 就绪 → 主窗口标题 “DeepSeek Harness”（loopback URL 加载）；整树 taskkill 后无残留 Host | 可裁剪未使用依赖（dsh 树约 656 MB）；跨平台未验证 |
+| P4-3 安装器/图标 | 部分：Electron 图标已生成（`apps/desktop/build/*`）；`electron-builder.yml` 配好 NSIS；`--dir` 打包已验证；**NSIS 安装包构建/安装实测未完成**（本机构建输出目录被系统锁占用，EBUSY；见 §13 备注）；安装包体积未测 | 在干净环境执行 `pnpm --filter @dsh-person/desktop build` 并安装实测；可能需要管理员/关闭占用进程 |
+| P4-4 离线首启 | **打包产物 + 全新 `DSH_HOME` 实测通过**（发布路径不调用 pnpm/网络；本机联网但路径无网络调用）；严格断网环境（禁网卡）与安装版未实测 | 断网条件下再验证一次安装版 |
+| P4-5 体积实测 | 部分：见 §8 本机实测（staging runtime 745.5 MB、win-unpacked 1102.2 MB、app.asar 0.03 MB、Electron 45 exe 约 238 MB、Node zip 36.0 MB、Node exe 89.6 MB、dsh deploy 树约 656 MB）；**NSIS 安装包体积未测** | 安装包构建成功后实测并回填 |
 | P3-2 数据走 Remote | 未满足：待办/笔记为 localStorage，定时任务占位；未发现 G0 清单内的 todo/notes Remote 命名空间 | 后续在自有 bundle 增加 Host 侧 Remote，或接入上游已有命名空间（如 `schedule`）后再改；不猜 API |
 | P5-2 契约测试 | **已完成（本地全绿）**：`scripts/contract.mjs` + `scripts/contract-ui.mjs`；`pnpm run test:contract` 实跑 **9 PASS / 0 FAIL / 0 SKIP**（真实 `DSH_HOME` 下右栏真实流式对话）；`CONTRACT_SKIP_CHAT=1` 时 right-chat-stream 显式 SKIP（6 PASS/2 SKIP 于隔离空白会话的 UI 子集） | CI/无凭据环境可用 `CONTRACT_SKIP_CHAT=1` 或接入 mock provider |
 | P5-3 升级 CI / P5-4 破坏演练 | **本地部分完成**：`.github/workflows/upgrade.yml` 已写（周检 + 手动触发 + 失败阻断 PR）；`node scripts/contract.mjs --drill` 两类模拟破坏均被阻断（见 `docs/upstream-compat.md` §6）；`node scripts/upgrade.mjs` 可查询 npm 新版（当前 latest=0.4.0-rc.2 > pin=0.4.0-rc.1，未自动应用）；`--apply` 仅在隔离副本验证 | **未执行**真实 GitHub Actions 触发与真实 PR 创建（本环境无推送/PR 凭据）；需有权限环境手动触发一次核对；CI 中右栏对话项因无模型凭据设置 `CONTRACT_SKIP_CHAT=1` |
-| 就绪后 Host 崩溃的主窗口提示/重启 | 未实现（仅 splash 启动阶段错误 + 重试；退出清理与单实例已验证） | 可在后续监听子进程退出并让主窗口展示阻塞态/重启按钮 |
+| 就绪后 Host 崩溃的主窗口提示/重启 | 未实现（仅加载页启动阶段错误 + 重试；主进程仅记录 Host 退出日志；单实例与退出清理已验证） | 可在后续监听子进程退出并让主窗口展示阻塞态/重启按钮 |
+| Electron 强杀 main 的 Host 孤儿 | 已知限制：`taskkill /T /F` 整棵树或正常退出可清理；只强杀 Electron main 进程不带 `/T` 时 Host 可能遗留 | 可引入 Windows Job Object 辅助模块、watchdog 或启动时清理自家孤儿进程 |
+| Electron 开发态/受限宿主验证 | Electron 45.0.0 在本机用 `--no-sandbox` + workspace-writable 的 `DSH_PERSON_USER_DATA/TEMP` 启动成功（加载页→Host 就绪→主窗口加载）；未测试普通启动无 `--no-sandbox`（受限宿主限制，正常桌面环境应可） | 在普通终端用 `pnpm --filter @dsh-person/desktop dev` 验证一次 |
 | 三栏始终并存 | 受上游 `ui-sidebar-right` 约束未实现；当前为「工作台面板=左+中」「原生会话=左+中+右（含 AI 对话 tab）」 | 需与用户对齐：接受现状，或调整设计（如工作台模块改右栏 tab / 等待上游扩展点）；不改上游 |

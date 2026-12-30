@@ -28,7 +28,7 @@
 | Remote 面 | `ctx.remote.<namespace>` 具体函数（P0-5 清单：`session`、`skills.list`、`workspace`、`directoryPicker`）；事件订阅 `ctx.remote.$on(...)`；访问前 `ctx.remoteAccess.whenAccess(...)` 守卫。todo/notes 暂无已确认的专用 Remote 命名空间 | P0-5；P3-2 实现现状 |
 | 组合资源鉴权 | 实测 `/plugins/??...` 组合资源不带 Cookie 也返回 200，而 `/` 不带 Cookie 返回 401；当前记录为上游现状，不在自有包内绕过或放大 | P2-4 实测 |
 | `profile-boot` 导出 | `initializeProfileFromDefault`、`prepareProfile`、`runProfile`、`homePatchPath`、`userAgentProfile`、`INSTALL_ANCHOR`、`PROFILE_ROOT_FILENAME`（仅备查；应用内走 CLI，不自建启动树） | P0-2 |
-| WebView 启动 | Tauri 2 在 Windows 上为窗口创建 WebView2 环境；需可写的 WebView2 数据目录（默认 `%LOCALAPPDATA%\com.dsh-person.workbench\EBWebView`）。受宿主环境限制（用户目录不可写）时 WebView2 会崩溃/报 HRESULT 0x800700AA 或 0x8000FFFF；可用 `DSH_PERSON_WEBVIEW_DIR` 指向可写目录验证 | P1-5 实测（受限环境排障） |
+| 桌面壳与运行时 | 2026-12-30 用户决策：桌面壳由 Tauri 2 改回 **Electron 45.0.0**（`apps/desktop/src/main.mjs` + `dsh-host.mjs` + preload）。Electron 45.0.0 内置 Node 为 **24.22.0**，低于 dsh engines 下界 24.22.3，不能充当 dsh 运行时；开发期用系统 Node（本机 v26.15.1），发布期用 `runtime/node/node[.exe]`（Node 24.22.3）。主窗口无 preload、`nodeIntegration:false`、`contextIsolation:true`、`sandbox:true`；仅加载页 preload 暴露 `host:start`/`host:stop` | Electron 实测；`electron -e process.versions.node`；Tauri/WebView2 相关约束已随代码移除 |
 
 ## 2. 升级检查清单
 
@@ -56,10 +56,10 @@
 
 ## 4. 本地验证记录（本机环境）
 
-- 环境：Windows（Node v26.15.1 系统、`pnpm@11.28.5`、Rust 1.101.0 / cargo 1.101.0；`@deepseek-ai/dsh@0.4.0-rc.1`）。
-- 说明：本仓库文档 §13 探针环境为 Node v24.22.3；两者都在 `engines.node` 范围内。Rust 1.95 因 `cargo-platform@0.3.5` 要求 rustc ≥1.97 无法编译 Tauri 2.13.1，已升级 stable 到 1.101.0；crates.io 索引不可达时使用 rsproxy 稀疏镜像（仅本机环境配置，不入库）。
+- 环境：Windows（Node v26.15.1 系统、`pnpm@11.28.5`、`@deepseek-ai/dsh@0.4.0-rc.1`、Electron 45.0.0）。历史：迁移前用 Rust 1.101.0 + Tauri 2.13.1 完成阶段 1–3；2026-12-30 起桌面壳改为 Electron，Rust/Tauri 代码与依赖已移除（cargo/rustup 配置不影响本仓库）。
+- 说明：本仓库文档 §13 探针环境为 Node v24.22.3；开发期系统 Node 26.15.1 在 `engines.node` 范围内；发布期使用 Node 24.22.3 sidecar/runtime。
 - 冒烟：`pnpm run smoke:host` 在临时 DSH_HOME 与真实 DSH_HOME 均 PASS（端口每次不同，token 已打码）。
-- 应用：Tauri 2.13.1；`cargo test` 8 项通过；实际启动验证 splash→Host→主窗口、单实例第二实例退出码 0、关闭主窗口与强杀 Rust 进程后 Host 子进程均消失（Job Object 兜底）。
+- 应用（Electron 45.0.0）：开发态实测加载页→Host 就绪→主窗口加载 loopback Web UI（受限宿主需 `--no-sandbox` 与工作区内可写的 `DSH_PERSON_USER_DATA`/`TEMP`）；staging runtime（`apps/desktop/runtime`，745.5 MB，Node 24.22.3 + dsh 0.4.0-rc.1 + bundles）+ 全新 `DSH_HOME` 实测：模板初始化→bundles 直接复制（不调用 pnpm/网络）→Host 就绪→主窗口加载。**打包产物实测**：`electron-builder --dir` 生成 `win-unpacked`（1102.2 MB），`dsh-person.exe`（app.isPackaged=true）从 `resources/runtime` 解析运行时，全新 `DSH_HOME` 下首次启动约 30–39s 完成模板初始化并打开主窗口（页面标题 “DeepSeek Harness”）；整树 taskkill 后无残留 Host。NSIS 安装包未构建成功（本机输出目录 EBUSY），体积未测。Electron 正常退出/整树终止会清理 Host；只强杀 main 不带 `/T` 可能遗留 Host（已知限制，见技术方案 §5.2）。
 
 ## 5. 破坏性变更演练（P5-4）
 

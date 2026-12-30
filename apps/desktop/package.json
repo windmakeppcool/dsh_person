@@ -3,16 +3,17 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "main": "src/main.mjs",
+  "description": "个人工作台 Electron 桌面壳：加载页 + dsh Host 子进程 + loopback Web UI 主窗口",
   "scripts": {
-    "tauri": "tauri",
-    "dev": "tauri dev",
-    "build": "tauri build",
-    "pretauri": "node ../../scripts/build-packages.mjs"
-  },
-  "dependencies": {
-    "@tauri-apps/api": "2.13.0"
+    "start": "electron .",
+    "dev": "electron .",
+    "build:runtime": "node ../../scripts/stage-runtime.mjs",
+    "pack:dir": "node ../../scripts/stage-runtime.mjs && electron-builder --dir --config electron-builder.yml",
+    "build": "node ../../scripts/stage-runtime.mjs && electron-builder --config electron-builder.yml"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "2.13.1"
+    "electron": "45.0.0",
+    "electron-builder": "26.18.0"
   }
 }

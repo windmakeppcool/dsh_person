@@ -1,8 +1,10 @@
 # 任务拆分（Task Breakdown）
 
 - 依据：`AGENTS.md`（硬约束与完成标准）、`docs/technical-solution.md`（§3 决策、§4 目录、§9 契约、§12 阶段、§13 待验证假设）
-- 状态：阶段 0–3 已完成并实测（G0/G1/G2/G3 通过，含偏差与限制见下）；阶段 4 仅 P4-1 完成；阶段 5 进行中（P5-1 文档、P5-2 契约测试脚本、P5-3/P5-4 见下）
+- 状态：阶段 0–3 已完成并实测；**2026-12-30 用户变更目标：桌面壳由 Tauri 2 改回 Electron（方便开发）**，桌面端任务（P1-2..P1-6、P4-2..P4-5）改为按 Electron 交付；阶段 4 的 Electron 运行时 staging 与发布路径已验证、安装包待构建；阶段 5 契约测试/升级 CI 工作流/本地破坏演练完成（真实 GitHub 触发待做）
 - 原则：每个任务都可独立验收；阶段 0 是风险闸门，未出结论前不进入阶段 1–3 的实现细节
+
+> 措辞说明：下方原始任务表（P1-2..P1-6、P4-2..P4-5 等）保留了最初「Tauri 2 / Rust」的写法；2026-12-30 用户决策将桌面壳改回 Electron，桌面端实现与验收以 `docs/technical-solution.md` §0 及本页「当前进展」表为准（Tauri 代码已移除，dsh Host/UI/契约/冒烟机制保留）。
 
 ## 当前进展（2026-12-30 回写）
 
@@ -10,15 +12,15 @@
 | --- | --- | --- |
 | P0-1..P0-5 / G0 | 完成 | 结论已回写 `docs/technical-solution.md` §13 |
 | P1-1 | 完成 | 根 package；额外脚本 `build:packages`/`smoke:host`/`sidecar:node`/`test:contract`；允许 esbuild 构建 |
-| P1-2 | 完成 | Tauri 2.13.1 + single-instance；`cargo test` 8 项通过；第二实例退出码 0、聚焦已有窗口 |
-| P1-3 | 完成 | `apps/desktop/splash/index.html`、`capabilities/splash.json` 仅 `allow-host-start`/`allow-host-stop`；无远程域授权 |
-| P1-4 | 完成 | `host.rs` + 8 个单测（解析/忽略非法行/超时/早退/打码/日志上限/固定参数） |
-| P1-5 | 完成 | 实测 splash→Host→主窗口加载 dsh Web UI；WebView2 数据目录独立；WebSocket 正常（右栏流式回复） |
-| P1-6 | 完成 | 正常关闭与强杀 Rust 进程后均无残留 Host Node 进程（Job Object `KILL_ON_JOB_CLOSE`） |
+| P1-2 | 完成（Electron） | `apps/desktop` 为 Electron 45.0.0（`src/main.mjs`、`requestSingleInstanceLock`）；Tauri 版已按用户决策移除 |
+| P1-3 | 完成（Electron） | 内置加载页 `apps/desktop/src/loading/index.html`；仅加载页 preload 暴露 `host:start`/`host:stop`；主窗口无 preload/nodeIntegration，contextIsolation+sandbox；加载页 CSP meta |
+| P1-4 | 完成（Electron） | `apps/desktop/src/dsh-host.mjs`：固定 argv、就绪行解析、60s 超时/早退错误、token 打码、环境白名单、profile 引导；原 Rust 单测随 Tauri 移除，改由 smoke/contract 与 Electron 启动实测验证 |
+| P1-5 | 完成（Electron） | 实测 Electron 开发态：加载页→Host 就绪（约 5–8s）→主窗口加载 loopback Web UI；staging runtime + 全新 DSH_HOME 发布路径同样通过 |
+| P1-6 | 完成（Electron，部分限制） | 主窗口关闭/before-quit/window-all-closed 终止 Host 进程树（Windows `taskkill /T /F`）；测试中杀整棵 Electron 树后无残留。**限制**：只强杀 Electron main（不带 `/T`）可能遗留 Host（Electron 无 Rust Job Object 等价物） |
 | P1-7 | 完成 | 以 Node 跨平台脚本实现 `scripts/smoke-host.mjs`（任务原写 `.ps1/.sh`，等价替换并跨平台）；`pnpm run smoke:host` PASS，token 打码 |
-| G1 | 通过（开发态） | smoke PASS；应用可启动并加载 Web UI；退出无残留。宿主环境限制写用户目录时可用 `DSH_PERSON_WEBVIEW_DIR`/`DSH_PERSON_LOG`（仅排障用） |
+| G1 | 通过（Electron 开发态） | smoke PASS；Electron 启动并加载 Web UI；正常退出/整树终止无残留。受限宿主可用 `DSH_PERSON_USER_DATA`/`DSH_PERSON_LOG`/`DSH_PERSON_RUNTIME_DIR`/`DSH_HOME`（仅排障用） |
 | P2-1 | 完成 | `workbench-bundle`：仅 `- insert:` 自有 `workbench-ui` 行；依赖 `link:../workbench-ui`；build 通过 |
-| P2-2 | 完成 | `profile.rs` 自动初始化 + 安装 bundle，失败返回修复命令与打码日志；smoke 同序列 |
+| P2-2 | 完成（Electron） | `dsh-host.mjs::ensureProfile` 自动初始化 + 安装 bundle（开发态 pnpm link；发布态直接复制 resources/bundles，不调用 pnpm/网络）；失败返回打码日志与修复命令；smoke 同序列 |
 | P2-3 | 完成 | `workbench-ui`：inject 11 项、`./client` 导出、esbuild→`__ModuleLoader__` 包装 CJS、tsc 类型；build/typecheck 通过 |
 | P2-4 | 完成 | 插件在启动清单与组合 URL 中被服务（200）；三处 slot 渲染实测；`/plugins/<id>/client.js` 为 404 已勘误 |
 | P2-5 | 完成 | 带 bundle 与 UI 的 profile 下 `smoke:host` PASS（开发文档 `docs/upstream-compat.md` 已建立） |
@@ -28,8 +30,11 @@
 | P3-3 | 完成（有上游限制） | 路径 A：`sidebarRightTabs` + 自有 `workbenchchat` 资源 + `sidebar.right.pane.tab` + `conversation.content` embedded；真实模型发消息流式回复实测通过。**限制**：中栏为工作台面板时 `ui-sidebar-right` 不绑定 surface、右栏收起（仅原生会话在主区时可见右栏 AI 对话），详见技术方案 §7.2/§13.2 |
 | P3-4 | 完成 | 主题仅用 `--dsw-alias-*`；locale zh/en；浅/深色与中↔英实测跟随；右栏标签实时切换 |
 | G3 | 通过（按三条验收路径） | 左选中→中切换、右栏流式对话、原生会话可用均通过；`smoke:host` PASS。三栏同时并存不成立（上游约束） |
-| P4-1 | 完成 | `scripts/fetch-node-sidecar.mjs`：按 engines 锁定 v24.22.3，下载 + SHA256 校验 + 解出 `binaries/dsh-node-x86_64-pc-windows-msvc.exe`（`--dry-run`/`--force`/缓存）；产物不入库 |
-| P4-2..P4-5 | 未完成 | 见 `docs/technical-solution.md` §8 实测与 §13.3；打包集成/安装器/离线首启/安装包体积待做 |
+| P4-1 | 完成 | `scripts/fetch-node-sidecar.mjs`：按 engines 锁定 v24.22.3，下载 + SHA256 校验 + 解出 `apps/desktop/binaries/dsh-node-x86_64-pc-windows-msvc.exe`（`--dry-run`/`--force`/缓存）；产物不入库 |
+| P4-2 | 完成（Windows unpacked） | `stage-runtime.mjs` + `packages/runtime` 产出 `apps/desktop/runtime`（745.5 MB）；`electron-builder --dir` 生成 `win-unpacked`（1102.2 MB，app.asar 0.03 MB）；**打包后的 `dsh-person.exe` 实测**：从 `resources/runtime` 解析 node/dsh；全新 `DSH_HOME` 下模板初始化（首次约 30–39s）→ bundles 直接复制 → Host 就绪 → 主窗口加载 loopback Web UI；整树 taskkill 后无残留 Host。裁剪未使用依赖待做 |
+| P4-3 | 部分完成（Electron） | 图标已生成（`apps/desktop/build`）；`electron-builder.yml` 配好 NSIS；`--dir` 已通过；**NSIS 安装包构建/安装实测未完成**（本机构建输出目录 EBUSY 锁占用） |
+| P4-4 | 发布路径实测通过（非严格断网） | 打包产物 + 全新 `DSH_HOME` 实测成功；发布路径不调用 pnpm/网络；严格断网条件与安装版未实测 |
+| P4-5 | 部分完成 | 实测：staging runtime 745.5 MB、win-unpacked 1102.2 MB、app.asar 0.03 MB、Electron 45 exe 约 238 MB、dsh deploy 树约 656 MB、Node zip 36.0 MB、node.exe 89.6 MB；NSIS 安装包体积待构建后实测 |
 | P5-1 | 完成 | `docs/upstream-compat.md`：基线、契约事实、升级检查清单、变更记录模板 |
 | P5-2 | 完成 | `scripts/contract.mjs` + `scripts/contract-ui.mjs` + 根 `test:contract`；实跑 9 PASS / 0 FAIL / 0 SKIP（真实 `DSH_HOME`，含右栏流式对话）；无凭据时 `CONTRACT_SKIP_CHAT=1` 显式 SKIP |
 | P5-3 | 部分完成（本地） | `.github/workflows/upgrade.yml`（每周 + 手动触发；失败阻断 PR）；`scripts/upgrade.mjs` 本地查询/`--apply` 在隔离副本验证；真实 GitHub 触发与 PR 创建未执行（无凭据） |
