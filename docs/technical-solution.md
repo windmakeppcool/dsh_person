@@ -1,6 +1,6 @@
 # 个人工作台（dsh × Tauri）技术方案
 
-- 状态：草案 v1
+- 状态：阶段 0 可行性探针完成，闸门 G0 通过（结论见 §13）
 - 上游基线：`deepseek-ai/deepseek-harness` `0.4.0-rc.1`（MIT，API 预稳定，允许破坏性变更）
 - 上游运行要求：Node `^24.22.3 || >=26.13.1`，包管理 `pnpm@11.28.5`
 
@@ -124,11 +124,13 @@ dsh_person/
 
 1. 检查 `$DSH_HOME/profiles/workbench` 是否存在，不存在则初始化：
    - 以官方模板 `web` 为底（base + web-app），生成 profile 目录。
-   - 初始化可用 `@deepseek-ai/dsh/profile-boot` / `initProfile` 的等价 CLI 流程，或直接调用 CLI。
-   - 把 `workbench-bundle` 加入 profile 的 `dsh.profile.bundles`（通过 `dsh plugin --profile workbench add <包>` 或直接写 `package.json` 的 bundles 列表）。
+   - 初始化：`dsh --profile workbench --from-default-profile web --help`（命中 `--from-default-profile` 时按模板新建 profile，随后打印 help 退出；profile 目录出现在 `$DSH_HOME/profiles/workbench`，`dsh.profile.bundles = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"]`）。
+   - 安装自有 bundle：`dsh plugin --profile workbench add <工作区内的 bundle 包目录>`（内部调用 pnpm，自动把 `link:` 依赖写入 profile `package.json` 的 `dependencies`，并把包名追加进 `dsh.profile.bundles`）。
+   - profile 目录实测文件：`package.json`（`dsh.profile.bundles` + `dependencies`）、`cordis.yml`（空根配置，恒被重写）、`cordis.patch.yml`（用户层，默认 `[]`）、`node_modules`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`、`.plugin-manager`。
+   - 编程等价物（仅备查，应用内仍走 CLI 序列、不自建启动树）：`@deepseek-ai/dsh/profile-boot` 导出 `initializeProfileFromDefault`、`prepareProfile`、`runProfile`、`homePatchPath`、`userAgentProfile`、`INSTALL_ANCHOR`、`PROFILE_ROOT_FILENAME`。
 2. 引导失败（网络、权限、引擎不匹配）时在 splash 上给出明确错误与修复命令，不静默降级。
 
-> 注意：具体 CLI 参数（`--from-default-profile`、`dsh plugin add` 的 pnpm 参数透传）在实现阶段以 `dsh --help` 与 `apps/cli/README.md` 为准，并用 `scripts/smoke-host` 固化；不得凭猜测写进代码。
+> 注意：`dsh profile` 子命令不存在（实测报 `profile "profile" does not exist`）；帮助应查 `dsh --help`（launcher）、`dsh plugin --help`（插件管理，透传 pnpm 参数）、`dsh --profile <name> --help`（app 参数）。以上命令为 P0-2 实测序列，阶段 1 由 `scripts/smoke-host` 固化；不得凭猜测写进代码。
 
 ### 5.2 启动时序
 
@@ -153,6 +155,18 @@ Rust main
 - 就绪判定**只依赖** `dsh web: <url>` 这一上游稳定输出（实测格式 `dsh web: http://127.0.0.1:<port>/?token=<token>`），不靠轮询端口猜。
 - 子进程被杀/崩溃：主窗口显示「Host 已退出」并提供重启按钮，不自动无限重启（避免刷屏）。
 - Windows 下把子进程放入 Job Object（或等价的强杀兜底），防止 Rust 进程异常退出后遗留 Node 进程。
+
+P0-3 实测样例（Windows，token 已打码）：
+
+```
+[stdout] +5105ms dsh web: http://127.0.0.1:6034/?token=<REDACTED>
+READY port=6034 ms=5106
+# 首次请求就绪 URL：303 → 设 Cookie（Max-Age/Path/Expires/HttpOnly/SameSite）→ location=./ 
+# 带 Cookie 请求 ./：200，content-type: text/html; charset=utf-8，响应体 ~52 KB（<!doctype html>）
+# 另一轮复测：port=6064，/api/remote.mux WebSocket upgrade → 101
+```
+
+官方依据（`@deepseek-ai/dsh-web-app/README.md`「Readiness」）：URL 行与浏览器打开只在 Loader 树稳定且 required-startup 审计通过后发布；可选插件失败不抑制就绪；就绪时组合 JS 与 sourcemap 尚未物化（首屏请求时再生成，就绪超时预算需留余量）。
 
 ### 5.3 profile 与 patch 的归属
 
@@ -199,10 +213,15 @@ Rust main
 
 ### 7.3 右栏：AI 对话窗口
 
-两条路径，按实现前探针结果二选一：
+**G0 结论（P0-4）：走路径 A（复用上游对话视图），不启用路径 B。**
 
-- **路径 A（优先）**：复用上游会话/对话组件，注册到 `ui-sidebar-right` 的 provider（该扩展点原生支持每个 Session 一个 docking surface + tabs）。前提是上游在导出面上提供了可独立挂载的对话组件——**这是实现前必须先验证的假设**。
-- **路径 B（回退）**：以 `@Remote({ mode: 'stream' })` 流式 API 自建轻量对话面板，消费同一会话服务；发送消息、接收流式回复、展示工具调用状态。
+依据与落地范式（供 P3-3 照抄）：
+
+- `packages/client/ui-conversation` **不导出**可独立挂载的 Chat 组件（原假设「可独立挂载」表述不成立）；它经 `conversation.content` Component Factory 渲染，工厂支持 `variant: 'embedded'`。
+- 注册入口：`ui-sidebar-right` 的 `sidebarRightTabs.register(...)` + `sidebar.right.pane.tab`（keyed，session scope，两段式）；`RightbarRoot` 已自带 `<SessionProvider session={view.reference}>`，tab body 自动获得 session 标准 props（已知限制：无 session 时无 surface）。
+- 渲染：`renderFactorySlot('conversation.content', { variant: 'embedded', ... }, { slots: { views: FixedChatConversationView } })`（`FixedChatConversationView` 内部 `renderSlot('conversation.session', { view: 'chat' })`），即上游 `ui-subagent` 已使用的组合写法；若渲染位置拿不到所需 session，用 `ui-slots` 的 `SessionProvider session={reference}` 显式包一层。
+
+回退路径 B（仅当阶段 2/3 实测该工厂无法在右栏渲染时启用）：以 `@Remote({ mode: 'stream' })` 流式 API 自建轻量对话面板，消费同一会话服务；发送消息、接收流式回复、展示工具调用状态。
 
 右栏宽度与行为沿用 `ui-layout`（首次打开 45% viewport，上限 70%，中区需保留 400px 时先压缩右栏到 300px 再关闭）。不新增布局存储键。
 
@@ -210,11 +229,35 @@ Rust main
 
 - 主题用 `ui-theme`，文案用 `locale`，不自建主题系统。
 
-### 7.5 插件包形态（必须遵守）
+### 7.5 插件包形态（G0/P0-5 已确认，无待查项）
 
-- `workbench-ui/package.json` 含 `dsh.client`（`inject` 列表 + `platform: "web"`）与 `./client` 导出，参照 `packages/client/ui-sidebar/package.json`。
-- 只用被 `inject` 声明的依赖（如 `@deepseek-ai/dsh-api-workspace-controller`、`@deepseek-ai/dsh-client-ui-renderer`、`@deepseek-ai/dsh-client-ui-layout`、`@deepseek-ai/dsh-client-ui-session`、`@deepseek-ai/dsh-client-ui-workspace`、`@deepseek-ai/dsh-client-locale`、`@deepseek-ai/dsh-client-shortcuts`，以 `packages/client/ui-sidebar/package.json` 现行清单为准）。
-- 客户端通过具体函数访问 Remote，不使用 JS Proxy，不猜服务名。
+- `dsh.client` 字段（权威定义：`@deepseek-ai/dsh-package-manifest` 的 `DshClientManifest`，由 `parseDshClient` 校验；字段存在但格式错会抛错）：
+
+| 字段 | 含义 | 约束 |
+| --- | --- | --- |
+| `platform` | 客户端平台标识 | 必填，Web 消费 `"web"` |
+| `inject` | 包名依赖边（信息性：工厂到达顺序与插件组合，**不是** Cordis 服务注入） | 用到的客户端包都要列出；`ui-sidebar` 现行 7 项：`@deepseek-ai/dsh-api-workspace-controller`、`@deepseek-ai/dsh-client-ui-renderer`、`@deepseek-ai/dsh-client-ui-layout`、`@deepseek-ai/dsh-client-ui-session`、`@deepseek-ai/dsh-client-ui-workspace`、`@deepseek-ai/dsh-client-locale`、`@deepseek-ai/dsh-client-shortcuts` |
+| `immediately` | stage-one 预取标记；仅该层可 `provides` 模块 id | 普通插件省略（进入共享应用批次） |
+| `external` | 基线之外精确的模块表请求（含 `<pkg>/client` 子路径、`<pkg>` 裸名） | 非基线请求必须列出；实例：`ui-commands` → `@deepseek-ai/dsh-client-commands/client`；`ui-session-status` → `@deepseek-ai/dsh-api-gateway/client` |
+
+- `./client` 导出形态与 `ui-sidebar` 一致：
+
+```json
+"exports": {
+  "./client": { "types": "./lib/types/client/index.d.ts", "default": "./lib/client.js" },
+  "./assets/*": "./lib/assets/*"
+}
+```
+
+（`./assets/*` 仅在需要静态资源时添加；服务路径 `/plugins/<package>/assets/<path>`，内容 revision 为 SHA-1 前 12 位。）
+- **构建要求**：Host 服务的是已构建产物；启动前必须产出 `lib/client.js`（缺失会显式失败并给出构建命令与包路径清单）。
+- 基线共享模块（无需 `external` 即可 `import`）：`react`、`react/jsx-runtime`、`react-dom`、`react-dom/client`、`@tanstack/react-virtual`（由 `ui-react` 提供）及 `ui-slots`、`ui-primitives`、`ui-dockkit` 三个 `immediately: true` 行提供的模块。
+- 三个 slot（G0 已确认）：
+  - 左栏：`ui-sidebar` 的 `sidebar.panellist`（list，`{ id, order, label }`，挂到 `ui-layout` 的 `sidebar`）
+  - 中栏：`ui-layout` 的 `main`（keyed；`conversation` 为保留 key）
+  - 右栏：`ui-sidebar-right` 的 `sidebarRightTabs.register(...)` + `sidebar.right.pane.tab`（keyed，session scope，两段式）
+- `ctx.remote.<namespace>` 函数清单（G0 已确认）：`session`（20 个，含 `prompt`、`create`、`follow`（stream）、`observeEvent`（stream）等）、`skills.list`、`workspace`（13 个）、`directoryPicker`（3 个）；访问前用 `ctx.remoteAccess.whenAccess(...)` 守卫，事件订阅走 `ctx.remote.$on(...)`。
+- 客户端只通过具体函数访问 Remote，不使用 JS Proxy，不猜服务名；不依赖未在 `dsh.client.inject` / `dsh.client.external` 声明的包。
 
 ## 8. 体积预算与优化
 
@@ -296,13 +339,15 @@ Rust main
 5. **阶段 4：打包与体积**：Node sidecar、WebView2 引导、安装器、体积量测。
 6. **阶段 5：同步流水线**：契约测试、升级 CI、`docs/upstream-compat.md`。
 
-## 13. 待验证假设（实现前必须确认）
+## 13. 待验证假设（阶段 0 / G0 结论）
 
-| 假设 | 验证方式 |
-| --- | --- |
-| `dsh web: <url>` 是稳定的就绪信号 | 阶段 0 实测 + 查 `web-app` 源码 |
-| `--port 0` 在 Windows 上可用 | 阶段 0 实测 |
-| profile `workbench` 可用官方模板初始化并安装自有 bundle | 阶段 0 实测 |
-| `ui-conversation` 组件可独立挂载到右栏 | 阶段 0 查导出面 |
-| `dsh.client` 插件注入能拿到中区/右栏 slot | 阶段 2 构建后实测 |
-| WebView 直接加载 `http://127.0.0.1:<port>/?token=...` 能正常建立 WS 与 Cookie | 阶段 1 实测 |
+探针环境（P0-1）：Node `v24.22.3`、`pnpm@11.28.5`、`@deepseek-ai/dsh@0.4.0-rc.1`（`pnpm exec dsh --version` → `0.4.0-rc.1`）。探针在仓库 `.cache/probe` 临时目录完成（不入库）。
+
+| 假设 | 结论 | 依据 | 遗留 |
+| --- | --- | --- | --- |
+| `dsh web: <url>` 是稳定的就绪信号 | 已确认（P0-3） | Windows 实测 stdout 输出 `dsh web: http://127.0.0.1:<port>/?token=<REDACTED>`（约 5.1s 就绪）；`dsh-web-app` README「Readiness」：URL 行与浏览器打开只在 Loader 树稳定且 required-startup 审计通过后发布 | — |
+| `--port 0` 在 Windows 上可用 | 已确认（P0-3） | 两次实测由 OS 分配 6034、6064，URL 行与该端口一致；`--no-open` 不自动开浏览器 | — |
+| profile `workbench` 可用官方模板初始化并安装自有 bundle | 已确认（P0-2） | `dsh --profile workbench --from-default-profile web --help` 建出 profile（bundles = base + web-app）；`dsh plugin --profile workbench add <包路径>` 写入 `dependencies` 并追加 `dsh.profile.bundles`；命令序列见 §5.1 | 应用侧自动化归 P2-2 |
+| `ui-conversation` 组件可独立挂载到右栏 | 原表述不成立，但**路径 A 成立**（P0-4） | `ui-conversation` 无独立组件导出，仅经 `conversation.content` 工厂（`variant: 'embedded'`）渲染；`ui-subagent` 已用 `FixedChatConversationView` + `sidebarRightTabs.register` + `sidebar.right.pane.tab` 组合；`RightbarRoot` 自带 `SessionProvider`；范式见 §7.3 | — |
+| `dsh.client` 插件注入能拿到中区/右栏 slot | 声明、slot 名、Remote 清单已确认（P0-5）；构建后渲染实测留在阶段 2 | `DshClientManifest` 字段语义、`./client` 导出、slot 名与 `ctx.remote.<namespace>` 清单见 §7.5 | P2-3/P2-4 实测渲染 |
+| WebView 直接加载 `http://127.0.0.1:<port>/?token=...` 能建立 WS 与 Cookie | HTTP→Cookie→WS 链路已用 Node 探针确认（P0-3）；真实 WebView 留阶段 1 | token URL 首请求 303 并设 Cookie（HttpOnly/SameSite/Path）→ `./` 返回 200 `text/html`；带 Cookie 连 `/api/remote.mux` 得 101 | P1-5 实测 |
