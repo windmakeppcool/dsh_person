@@ -2,6 +2,7 @@ packages:
   - apps/*
   - packages/*
 allowBuilds:
+  esbuild: true
   '@deepseek-ai/dsh-subprocess-local': true
   koffi: true
   node-pty: true

@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>个人工作台</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f5f6f8;
+        --panel: #ffffff;
+        --text: #1c1f23;
+        --muted: #626b76;
+        --accent: #3157d5;
+        --accent-weak: #e6ecff;
+        --danger: #b42318;
+        --danger-bg: #fef3f2;
+        --border: #e3e7ec;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #15181c;
+          --panel: #1e2228;
+          --text: #e8ebef;
+          --muted: #98a2b0;
+          --accent: #6d8bff;
+          --accent-weak: #242d4d;
+          --danger: #ff8a80;
+          --danger-bg: #35191a;
+          --border: #2c323a;
+        }
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; margin: 0; }
+      body {
+        font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        display: flex;
+        flex-direction: column;
+        user-select: none;
+        cursor: default;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 14px 18px 0;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .title {
+        font-size: 15px;
+        font-weight: 600;
+        color: var(--text);
+        letter-spacing: .02em;
+      }
+      .version { font-variant-numeric: tabular-nums; }
+      main {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 12px 28px 24px;
+        min-height: 0;
+      }
+      .mark {
+        width: 56px;
+        height: 56px;
+        border-radius: 16px;
+        background: var(--accent-weak);
+        display: grid;
+        place-items: center;
+        margin-bottom: 14px;
+      }
+      .mark svg { width: 34px; height: 34px; }
+      .spinner {
+        width: 22px;
+        height: 22px;
+        border-radius: 50%;
+        border: 2.5px solid var(--border);
+        border-top-color: var(--accent);
+        animation: spin .9s linear infinite;
+        margin-bottom: 12px;
+      }
+      .hidden { display: none !important; }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
+      #status {
+        font-size: 14px;
+        font-weight: 600;
+        text-align: center;
+        margin: 0 0 4px;
+      }
+      #detail {
+        font-size: 12px;
+        color: var(--muted);
+        text-align: center;
+        margin: 0;
+        line-height: 1.6;
+        max-width: 400px;
+      }
+      #error-view {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        min-height: 0;
+      }
+      .error-title { color: var(--danger); font-size: 14px; font-weight: 700; text-align: center; margin: 0; }
+      #error-message {
+        margin: 0;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 10px 12px;
+        font: 11px/1.6 "Cascadia Mono", Consolas, "Courier New", monospace;
+        color: var(--text);
+        white-space: pre-wrap;
+        overflow: auto;
+        max-height: 148px;
+        user-select: text;
+        cursor: text;
+        flex: 1;
+      }
+      #retry {
+        align-self: center;
+        border: 0;
+        border-radius: 8px;
+        background: var(--accent);
+        color: #fff;
+        font: inherit;
+        font-size: 13px;
+        font-weight: 600;
+        padding: 8px 22px;
+        cursor: pointer;
+      }
+      #retry:hover { filter: brightness(1.08); }
+      #retry:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      #retry:disabled { opacity: .5; cursor: default; }
+      footer {
+        padding: 0 18px 12px;
+        font-size: 11px;
+        color: var(--muted);
+        text-align: center;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <span class="title">个人工作台</span>
+      <span class="version">v0.1.0</span>
+    </header>
+    <main>
+      <div id="loading-view" style="display:flex;flex-direction:column;align-items:center;">
+        <div class="mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent)">
+            <path d="M3 9.5 12 4l9 5.5v5L12 20l-9-5.5z" />
+            <path d="M3 9.5 12 15l9-5.5" />
+            <path d="M12 15v5" />
+          </svg>
+        </div>
+        <div class="spinner" aria-hidden="true"></div>
+        <p id="status" role="status" aria-live="polite">正在启动本地服务…</p>
+        <p id="detail">首次启动会初始化 workbench profile，可能需要一点时间。</p>
+      </div>
+      <div id="error-view" class="hidden">
+        <p class="error-title">无法启动本地服务</p>
+        <pre id="error-message"></pre>
+        <button id="retry" type="button">重试</button>
+      </div>
+    </main>
+    <footer>Host 只监听 127.0.0.1，仅启动本机个人工作台</footer>
+    <script>
+      (function () {
+        var loading = document.getElementById('loading-view');
+        var errorView = document.getElementById('error-view');
+        var statusEl = document.getElementById('status');
+        var detailEl = document.getElementById('detail');
+        var errorEl = document.getElementById('error-message');
+        var retry = document.getElementById('retry');
+        var timers = [];
+        var startedAt = 0;
+        var autoStarted = false;
+
+        function invoke(cmd) {
+          var core = window.__TAURI__ && window.__TAURI__.core;
+          if (!core || typeof core.invoke !== 'function') {
+            return Promise.reject(new Error('Tauri IPC 不可用'));
+          }
+          return core.invoke(cmd);
+        }
+
+        function clearTimers() {
+          timers.forEach(function (t) { clearTimeout(t); });
+          timers = [];
+        }
+
+        function start() {
+          clearTimers();
+          loading.classList.remove('hidden');
+          errorView.classList.add('hidden');
+          retry.disabled = false;
+          statusEl.textContent = '正在启动本地服务…';
+          detailEl.textContent = '首次启动会初始化 workbench profile，可能需要一点时间。';
+          startedAt = Date.now();
+          timers.push(setTimeout(function () {
+            detailEl.textContent = '首次启动需要安装自有插件 bundle，可能还需要几十秒，请稍候…';
+            statusEl.textContent = '正在准备 workbench profile…';
+          }, 8000));
+          timers.push(setTimeout(function () {
+            if (errorView.classList.contains('hidden')) {
+              detailEl.textContent = '仍在等待 Host 输出就绪信号（最长 60 秒）。如持续失败，请查看日志。';
+            }
+          }, 30000));
+          invoke('host_start').then(function () {
+            clearTimers();
+            // 成功时 Rust 已创建主窗口并关闭 splash；此处无需跳转。
+          }).catch(function (error) {
+            clearTimers();
+            loading.classList.add('hidden');
+            errorView.classList.remove('hidden');
+            var text = error && error.message !== undefined ? String(error.message) : String(error);
+            errorEl.textContent = text;
+            retry.disabled = false;
+            retry.focus();
+          });
+        }
+
+        retry.addEventListener('click', function () {
+          retry.disabled = true;
+          start();
+        });
+
+        function autoStart() {
+          if (autoStarted) return;
+          autoStarted = true;
+          // 等 Tauri 注入 __TAURI__ 后再启动。
+          setTimeout(start, 30);
+        }
+        if (document.readyState === 'loading') {
+          window.addEventListener('DOMContentLoaded', autoStart);
+        } else {
+          autoStart();
+        }
+      })();
+    </script>
+  </body>
+</html>

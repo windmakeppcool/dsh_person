@@ -7,11 +7,16 @@
     "node": "^24.22.3 || >=26.13.1"
   },
   "scripts": {
+    "build:packages": "node scripts/build-packages.mjs",
     "smoke:host": "node scripts/smoke-host.mjs",
     "sidecar:node": "node scripts/fetch-node-sidecar.mjs",
-    "test:contract": "node scripts/contract.mjs"
+    "test:contract": "node scripts/contract.mjs",
+    "upgrade:check": "node scripts/upgrade.mjs"
   },
   "dependencies": {
     "@deepseek-ai/dsh": "0.4.0-rc.1"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
   }
 }

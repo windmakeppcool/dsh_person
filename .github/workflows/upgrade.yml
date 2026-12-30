@@ -1,0 +1,103 @@
+name: Upstream upgrade
+
+on:
+  schedule:
+    # 每周一 02:00 UTC（北京时间周一 10:00）检查 @deepseek-ai/dsh 新版
+    - cron: '0 2 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: upstream-upgrade
+  cancel-in-progress: false
+
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check npm for a newer @deepseek-ai/dsh
+        id: check
+        run: node scripts/upgrade.mjs --apply
+
+      - name: Install upgraded dependencies
+        if: steps.check.outputs.upgrade == 'true'
+        run: pnpm install
+
+      - name: Build own packages
+        if: steps.check.outputs.upgrade == 'true'
+        run: pnpm run build:packages
+
+      - name: Locate a system Chrome for the UI contract smoke
+        if: steps.check.outputs.upgrade == 'true'
+        run: |
+          CHROME="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser || true)"
+          if [ -z "$CHROME" ]; then
+            echo "没有找到系统 Chrome/Chromium；契约测试将失败而不是静默跳过 UI 渲染检查" >&2
+            exit 1
+          fi
+          echo "CONTRACT_BROWSER=$CHROME" >> "$GITHUB_ENV"
+
+      - name: Contract test (contract failures block the PR)
+        if: steps.check.outputs.upgrade == 'true'
+        env:
+          # CI 不持有模型 API 凭据：右栏真实对话项显式 SKIP（在日志中明示），其余检查全部强制执行
+          CONTRACT_SKIP_CHAT: '1'
+        run: pnpm run test:contract
+
+      - name: Host smoke
+        if: steps.check.outputs.upgrade == 'true'
+        run: pnpm run smoke:host
+
+      - name: Create upgrade PR
+        if: steps.check.outputs.upgrade == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LATEST: ${{ steps.check.outputs.latest }}
+          CURRENT: ${{ steps.check.outputs.current }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          BRANCH="chore/upgrade-dsh-${LATEST}"
+          git checkout -b "$BRANCH"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "没有需要提交的变更"
+            exit 0
+          fi
+          git commit -m "chore: 升级 @deepseek-ai/dsh 到 ${LATEST}"
+          git push -u origin "$BRANCH"
+          if gh pr list --head "$BRANCH" --state open --json number --jq 'length' | grep -q '^[1-9]'; then
+            echo "该分支已有打开的 PR，跳过创建"
+          else
+            gh pr create \
+              --base main \
+              --head "$BRANCH" \
+              --title "chore: 升级 @deepseek-ai/dsh 到 ${LATEST}" \
+              --body-file .cache/upgrade-pr-body.md
+          fi
+
+      - name: Report up-to-date
+        if: steps.check.outputs.upgrade != 'true'
+        run: echo "已是最新：pin=${{ steps.check.outputs.current }}，npm latest=${{ steps.check.outputs.latest }}"

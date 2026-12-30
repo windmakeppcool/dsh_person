@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "splash",
+  "description": "仅内置 splash 页面可用：允许启动与停止 Host。主窗口（loopback）不匹配该 capability。",
+  "windows": ["splash"],
+  "permissions": ["allow-host-start", "allow-host-stop"]
+}

@@ -1,0 +1,8 @@
+# 个人工作台 bundle 的 patch 层：只插入自有行，不改动上游任何行的 config。
+# 被 patch 的目标行 id 均由本文件的 insert 新增；上游缺该 id 时不会静默覆盖任何上游配置。
+
+- insert:
+    # workbench-ui 的 Host 半边是一个空 apply；dsh Loader 载入该行后，
+    # 会按 package.json 的 dsh.client 声明扫描浏览器半边。
+    - id: workbench-ui
+      name: '@dsh-person/workbench-ui'

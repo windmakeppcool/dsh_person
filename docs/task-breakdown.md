@@ -1,8 +1,39 @@
 # 任务拆分（Task Breakdown）
 
 - 依据：`AGENTS.md`（硬约束与完成标准）、`docs/technical-solution.md`（§3 决策、§4 目录、§9 契约、§12 阶段、§13 待验证假设）
-- 状态：全部任务「待开始」
+- 状态：阶段 0–3 已完成并实测（G0/G1/G2/G3 通过，含偏差与限制见下）；阶段 4 仅 P4-1 完成；阶段 5 进行中（P5-1 文档、P5-2 契约测试脚本、P5-3/P5-4 见下）
 - 原则：每个任务都可独立验收；阶段 0 是风险闸门，未出结论前不进入阶段 1–3 的实现细节
+
+## 当前进展（2026-12-30 回写）
+
+| 任务 | 状态 | 证据/备注 |
+| --- | --- | --- |
+| P0-1..P0-5 / G0 | 完成 | 结论已回写 `docs/technical-solution.md` §13 |
+| P1-1 | 完成 | 根 package；额外脚本 `build:packages`/`smoke:host`/`sidecar:node`/`test:contract`；允许 esbuild 构建 |
+| P1-2 | 完成 | Tauri 2.13.1 + single-instance；`cargo test` 8 项通过；第二实例退出码 0、聚焦已有窗口 |
+| P1-3 | 完成 | `apps/desktop/splash/index.html`、`capabilities/splash.json` 仅 `allow-host-start`/`allow-host-stop`；无远程域授权 |
+| P1-4 | 完成 | `host.rs` + 8 个单测（解析/忽略非法行/超时/早退/打码/日志上限/固定参数） |
+| P1-5 | 完成 | 实测 splash→Host→主窗口加载 dsh Web UI；WebView2 数据目录独立；WebSocket 正常（右栏流式回复） |
+| P1-6 | 完成 | 正常关闭与强杀 Rust 进程后均无残留 Host Node 进程（Job Object `KILL_ON_JOB_CLOSE`） |
+| P1-7 | 完成 | 以 Node 跨平台脚本实现 `scripts/smoke-host.mjs`（任务原写 `.ps1/.sh`，等价替换并跨平台）；`pnpm run smoke:host` PASS，token 打码 |
+| G1 | 通过（开发态） | smoke PASS；应用可启动并加载 Web UI；退出无残留。宿主环境限制写用户目录时可用 `DSH_PERSON_WEBVIEW_DIR`/`DSH_PERSON_LOG`（仅排障用） |
+| P2-1 | 完成 | `workbench-bundle`：仅 `- insert:` 自有 `workbench-ui` 行；依赖 `link:../workbench-ui`；build 通过 |
+| P2-2 | 完成 | `profile.rs` 自动初始化 + 安装 bundle，失败返回修复命令与打码日志；smoke 同序列 |
+| P2-3 | 完成 | `workbench-ui`：inject 11 项、`./client` 导出、esbuild→`__ModuleLoader__` 包装 CJS、tsc 类型；build/typecheck 通过 |
+| P2-4 | 完成 | 插件在启动清单与组合 URL 中被服务（200）；三处 slot 渲染实测；`/plugins/<id>/client.js` 为 404 已勘误 |
+| P2-5 | 完成 | 带 bundle 与 UI 的 profile 下 `smoke:host` PASS（开发文档 `docs/upstream-compat.md` 已建立） |
+| G2 | 通过 | 两个自有包构建通过；profile 引导自动化可用；三栏 slot 渲染成功 |
+| P3-1 | 完成 | 左栏 `sidebar.panellist` 配置化注册待办/笔记/定时任务，保留上游入口；无新增布局键 |
+| P3-2 | 完成（有偏差） | `main` keyed slot 注册三面板，左→中切换与原生会话回落实测通过。**偏差**：待办/笔记为 localStorage、定时任务占位，尚未走 `ctx.remote.*`（无已确认 todo/notes Remote 命名空间），不猜 API |
+| P3-3 | 完成（有上游限制） | 路径 A：`sidebarRightTabs` + 自有 `workbenchchat` 资源 + `sidebar.right.pane.tab` + `conversation.content` embedded；真实模型发消息流式回复实测通过。**限制**：中栏为工作台面板时 `ui-sidebar-right` 不绑定 surface、右栏收起（仅原生会话在主区时可见右栏 AI 对话），详见技术方案 §7.2/§13.2 |
+| P3-4 | 完成 | 主题仅用 `--dsw-alias-*`；locale zh/en；浅/深色与中↔英实测跟随；右栏标签实时切换 |
+| G3 | 通过（按三条验收路径） | 左选中→中切换、右栏流式对话、原生会话可用均通过；`smoke:host` PASS。三栏同时并存不成立（上游约束） |
+| P4-1 | 完成 | `scripts/fetch-node-sidecar.mjs`：按 engines 锁定 v24.22.3，下载 + SHA256 校验 + 解出 `binaries/dsh-node-x86_64-pc-windows-msvc.exe`（`--dry-run`/`--force`/缓存）；产物不入库 |
+| P4-2..P4-5 | 未完成 | 见 `docs/technical-solution.md` §8 实测与 §13.3；打包集成/安装器/离线首启/安装包体积待做 |
+| P5-1 | 完成 | `docs/upstream-compat.md`：基线、契约事实、升级检查清单、变更记录模板 |
+| P5-2 | 完成 | `scripts/contract.mjs` + `scripts/contract-ui.mjs` + 根 `test:contract`；实跑 9 PASS / 0 FAIL / 0 SKIP（真实 `DSH_HOME`，含右栏流式对话）；无凭据时 `CONTRACT_SKIP_CHAT=1` 显式 SKIP |
+| P5-3 | 部分完成（本地） | `.github/workflows/upgrade.yml`（每周 + 手动触发；失败阻断 PR）；`scripts/upgrade.mjs` 本地查询/`--apply` 在隔离副本验证；真实 GitHub 触发与 PR 创建未执行（无凭据） |
+| P5-4 | 完成（本地演练） | `node scripts/contract.mjs --drill`：patch 目标失效、启动参数文法破坏均被契约测试非零退出阻断；记录见 `docs/upstream-compat.md` §5/§6 |
 
 ## 0. 总览与依赖
 
